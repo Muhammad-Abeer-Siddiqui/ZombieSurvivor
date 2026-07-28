@@ -37,6 +37,16 @@ export class Player extends Entity {
   knockbackX: number = 0;
   knockbackY: number = 0;
 
+  // Sprint
+  sprintTimer: number = 1.5;
+  readonly sprintDuration: number = 1.5;
+  sprintCooldown: number = 0;
+  readonly sprintCooldownDuration: number = 2;
+  isSprinting: boolean = false;
+  readonly sprintSpeedMultiplier: number = 1.6;
+  readonly sprintDrainRate: number = 1;
+  readonly sprintReplenishRate: number = 0.5;
+
   constructor(x: number, y: number) {
     super(x, y, PLAYER_SIZE, PLAYER_MAX_HEALTH);
     // Give the player a pistol by default
@@ -54,10 +64,36 @@ export class Player extends Entity {
   update(dt: number, input: Input, camera: Camera): void {
     this.updateHitFlash(dt);
 
+    // Sprint
+    const shiftDown = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
+    if (shiftDown && this.sprintTimer > 0 && this.sprintCooldown <= 0) {
+      this.isSprinting = true;
+      this.sprintTimer -= dt * this.sprintDrainRate;
+      if (this.sprintTimer <= 0) {
+        this.sprintTimer = 0;
+        this.sprintCooldown = this.sprintCooldownDuration;
+        this.isSprinting = false;
+      }
+    } else {
+      this.isSprinting = false;
+      // Replenish stamina when not sprinting
+      if (this.sprintTimer < this.sprintDuration) {
+        this.sprintTimer = Math.min(this.sprintDuration, this.sprintTimer + dt * this.sprintReplenishRate);
+      }
+      // Tick cooldown
+      if (this.sprintCooldown > 0) {
+        this.sprintCooldown -= dt;
+      }
+    }
+
     // Movement
     const dir = input.getMovementDir();
-    this.pos.x += dir.x * this.speed * dt;
-    this.pos.y += dir.y * this.speed * dt;
+    let currentSpeed = this.speed;
+    if (this.isSprinting) {
+      currentSpeed *= this.sprintSpeedMultiplier;
+    }
+    this.pos.x += dir.x * currentSpeed * dt;
+    this.pos.y += dir.y * currentSpeed * dt;
 
     // Mouse aiming (convert screen coords to world coords using camera)
     const worldMouse = camera.screenToWorld(input.mousePos.x, input.mousePos.y);
