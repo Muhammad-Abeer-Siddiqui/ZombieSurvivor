@@ -1,11 +1,8 @@
 import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
-import { SaveManager, SaveData } from '../systems/SaveManager';
 
 export class MainMenu {
   selectedOption: number = 0;
-  get options(): string[] {
-    return SaveManager.hasSave() ? ['Continue', 'Reset Progress'] : ['Start Game'];
-  }
+  private readonly options = ['Start Game'];
 
   draw(ctx: CanvasRenderingContext2D): void {
     // Background
@@ -35,21 +32,11 @@ export class MainMenu {
     ctx.font = '14px monospace';
     ctx.fillText('Kill zombies. Earn cash. Buy guns. Survive.', CANVAS_WIDTH / 2, 285);
 
-    // Saved progress info
-    const saveData = SaveManager.load();
-    if (saveData) {
-      ctx.fillStyle = '#ffd54f';
-      ctx.font = 'bold 13px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(`Saved Progress — Wave: ${saveData.highestWave}  Kills: ${saveData.totalKills}  Money: $${saveData.money}`, CANVAS_WIDTH / 2, 315);
-    }
-
     // Menu options
     const startY = 400;
     const spacing = 50;
 
-    const opts = this.options;
-    for (let i = 0; i < opts.length; i++) {
+    for (let i = 0; i < this.options.length; i++) {
       const isSelected = i === this.selectedOption;
       const y = startY + i * spacing;
 
@@ -61,7 +48,7 @@ export class MainMenu {
         ctx.font = '18px monospace';
       }
       ctx.textAlign = 'center';
-      ctx.fillText(isSelected ? `> ${opts[i]} <` : opts[i], CANVAS_WIDTH / 2, y);
+      ctx.fillText(isSelected ? `> ${this.options[i]} <` : this.options[i], CANVAS_WIDTH / 2, y);
     }
 
     // Controls hint
@@ -94,12 +81,7 @@ export class MainMenu {
       this.selectedOption = (this.selectedOption + 1) % this.options.length;
     }
     if (isPressed('Enter') || isPressed('Space')) {
-      if (this.options[this.selectedOption] === 'Continue' || this.options[this.selectedOption] === 'Start Game') {
-        return 'start';
-      }
-      if (this.options[this.selectedOption] === 'Reset Progress') {
-        return 'reset';
-      }
+      if (this.selectedOption === 0) return 'start';
     }
     return null;
   }

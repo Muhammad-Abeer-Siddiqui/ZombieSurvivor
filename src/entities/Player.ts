@@ -14,7 +14,6 @@ import {
 import { Vec2, angleBetween } from '../utils/math';
 import { Camera } from '../Camera';
 import { Projectile } from './Projectile';
-import { SaveData } from '../systems/SaveManager';
 
 export class Player extends Entity {
   weapons: Weapon[] = [];
@@ -195,16 +194,6 @@ export class Player extends Entity {
 
   setWave(wave: number): void {
     this.wave = wave;
-  }
-
-  applySaveData(data: SaveData): void {
-    this.money = data.money;
-    this.totalMoneyEarned = data.totalMoneyEarned;
-    this.kills = data.totalKills;
-    this.wave = data.highestWave;
-    if (data.unlockedWeapon) {
-      this.addWeapon(data.unlockedWeapon as WeaponId);
-    }
   }
 
   protected drawShape(ctx: CanvasRenderingContext2D): void {
