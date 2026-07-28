@@ -14,6 +14,7 @@ import {
 import { Vec2, angleBetween } from '../utils/math';
 import { Camera } from '../Camera';
 import { Projectile } from './Projectile';
+import { SaveData } from '../systems/SaveManager';
 
 export class Player extends Entity {
   weapons: Weapon[] = [];
@@ -41,11 +42,9 @@ export class Player extends Entity {
   // Sprint
   sprintTimer: number = 1.5;
   readonly sprintDuration: number = 1.5;
-  sprintCooldown: number = 0;
-  readonly sprintCooldownDuration: number = 2;
   isSprinting: boolean = false;
   readonly sprintSpeedMultiplier: number = 1.6;
-  readonly sprintDrainRate: number = 1;
+  readonly sprintDrainRate: number = 2.14; // full bar drains in 0.7s (1.5 / 0.7)
   readonly sprintReplenishRate: number = 0.5;
 
   constructor(x: number, y: number) {
@@ -65,14 +64,13 @@ export class Player extends Entity {
   update(dt: number, input: Input, camera: Camera): void {
     this.updateHitFlash(dt);
 
-    // Sprint
+    // Sprint — no cooldown, sprint anytime stamina > 0
     const shiftDown = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
-    if (shiftDown && this.sprintTimer > 0 && this.sprintCooldown <= 0) {
+    if (shiftDown && this.sprintTimer > 0) {
       this.isSprinting = true;
       this.sprintTimer -= dt * this.sprintDrainRate;
       if (this.sprintTimer <= 0) {
         this.sprintTimer = 0;
-        this.sprintCooldown = this.sprintCooldownDuration;
         this.isSprinting = false;
       }
     } else {
@@ -80,10 +78,6 @@ export class Player extends Entity {
       // Replenish stamina when not sprinting
       if (this.sprintTimer < this.sprintDuration) {
         this.sprintTimer = Math.min(this.sprintDuration, this.sprintTimer + dt * this.sprintReplenishRate);
-      }
-      // Tick cooldown
-      if (this.sprintCooldown > 0) {
-        this.sprintCooldown -= dt;
       }
     }
 
@@ -201,6 +195,16 @@ export class Player extends Entity {
 
   setWave(wave: number): void {
     this.wave = wave;
+  }
+
+  applySaveData(data: SaveData): void {
+    this.money = data.money;
+    this.totalMoneyEarned = data.totalMoneyEarned;
+    this.kills = data.totalKills;
+    this.wave = data.highestWave;
+    if (data.unlockedWeapon) {
+      this.addWeapon(data.unlockedWeapon as WeaponId);
+    }
   }
 
   protected drawShape(ctx: CanvasRenderingContext2D): void {

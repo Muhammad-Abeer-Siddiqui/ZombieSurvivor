@@ -8,6 +8,7 @@ import { CollisionSystem, AABB } from './systems/CollisionSystem';
 import { SpawnSystem } from './systems/SpawnSystem';
 import { DifficultySystem } from './systems/DifficultySystem';
 import { ParticleSystem } from './systems/ParticleSystem';
+import { SaveManager } from './systems/SaveManager';
 import { HUD } from './ui/HUD';
 import { Shop } from './ui/Shop';
 import { MainMenu } from './ui/MainMenu';
@@ -161,6 +162,9 @@ export class Game {
     if (result === 'start') {
       this.mapSelect.reset();
       this.state = GameState.MapSelect;
+    } else if (result === 'reset') {
+      SaveManager.clear();
+      this.mainMenu = new MainMenu();
     }
   }
 
@@ -405,6 +409,7 @@ export class Game {
 
     // Player death
     if (!this.player.alive) {
+      SaveManager.save(this.player);
       this.state = GameState.GameOver;
     }
   }
@@ -419,6 +424,12 @@ export class Game {
     const spawnY = (map.height / 2) * TILE_SIZE;
     this.player = new Player(spawnX, spawnY);
     this.player.camera = this.camera;
+
+    // Load saved progress
+    const saveData = SaveManager.load();
+    if (saveData) {
+      this.player.applySaveData(saveData);
+    }
 
     // Reset
     this.projectiles = [];

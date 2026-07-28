@@ -145,7 +145,7 @@ export class Shop {
 
   draw(ctx: CanvasRenderingContext2D, player: Player, canAfford: (cost: number) => boolean): void {
     const panelW = 500;
-    const panelH = 400;
+    const panelH = 480;
     const px = CANVAS_WIDTH / 2 - panelW / 2;
     const py = CANVAS_HEIGHT / 2 - panelH / 2;
 
