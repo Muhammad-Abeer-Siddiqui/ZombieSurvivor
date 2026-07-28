@@ -36,6 +36,12 @@ export class Game {
   private zombies: Zombie[] = [];
   private coinPickups: CoinPickup[] = [];
   private particleSystem: ParticleSystem;
+
+  // Floating text effects
+  private floatingTexts: { text: string; x: number; y: number; timer: number; color: string }[] = [];
+
+  // Wall hits for crack visuals (tileKey -> hitCount)
+  private wallHits: Map<string, number> = new Map();
   private spawnSystem: SpawnSystem;
   private difficultySystem: DifficultySystem;
 
@@ -212,38 +218,81 @@ export class Game {
   private updatePlaying(dt: number): void {
     this.gameTime += dt;
 
+    // Track if shop was active before handling input this frame
+    const shopWasActive = this.shop.active;
+
+    // Shop input MUST come before pause/player checks
+    if (this.shop.active) {
+      const result = this.shop.handleInput(
+        (key) => this.input.isPressed(key),
+        this.player,
+      );
+      if (result.closed) {
+        this.shop.active = false;
+      }
+    }
+
+    // Open shop overlay
+    if (!this.shop.active && this.input.isPressed('KeyB')) {
+      this.shop.active = true;
+      this.shop.selectedIndex = 0;
+      this.shop.buildItems();
+    }
+
+    // Pause toggle (only when shop was not active when frame started — Escape closes shop instead)
+    if (!shopWasActive && !this.shop.active && (this.input.isPressed('Escape') || this.input.isPressed('KeyP'))) {
+      this.state = GameState.Paused;
+      return;
+    }
+
     // Handle zoom with scroll wheel
     const wheel = this.input.consumeWheelDelta();
     if (wheel !== 0) {
       this.camera.handleScroll(wheel);
     }
 
-    // Pause toggle
-    if (this.input.isPressed('Escape') || this.input.isPressed('KeyP')) {
-      this.state = GameState.Paused;
-      return;
+    // Player controls — frozen while shop is open
+    if (!this.shop.active) {
+      this.player.update(dt, this.input, this.camera);
+
+      // Player speed lines when moving
+      const moveDir = this.input.getMovementDir();
+      if (moveDir.x !== 0 || moveDir.y !== 0) {
+        this.particleSystem.emit(
+          this.player.pos.x - moveDir.x * this.player.size * 1.5,
+          this.player.pos.y - moveDir.y * this.player.size * 1.5,
+          1,
+          { color: '#4fc3f7', speed: 10, size: 2, lifetime: 0.3, spread: 0.3 },
+        );
+      }
+
+      // Player shooting
+      const newProjectiles = this.player.tryShoot(this.input);
+      if (newProjectiles.length > 0) {
+        this.projectiles.push(...newProjectiles);
+        this.particleSystem.muzzleFlash(
+          this.player.pos.x + Math.cos(this.player.angle) * this.player.size * 1.5,
+          this.player.pos.y + Math.sin(this.player.angle) * this.player.size * 1.5,
+          this.player.angle,
+        );
+      }
     }
 
-    // Update player
-    this.player.update(dt, this.input, this.camera);
-
-    // Update camera follow
+    // Camera follows regardless
     this.camera.follow(this.player.pos, dt);
-
-    // Player shooting
-    const newProjectiles = this.player.tryShoot(this.input);
-    if (newProjectiles.length > 0) {
-      this.projectiles.push(...newProjectiles);
-      this.particleSystem.muzzleFlash(
-        this.player.pos.x + Math.cos(this.player.angle) * this.player.size * 1.5,
-        this.player.pos.y + Math.sin(this.player.angle) * this.player.size * 1.5,
-        this.player.angle,
-      );
-    }
 
     // Update projectiles
     for (const p of this.projectiles) {
       p.update(dt);
+      // Bullet trail particles
+      if (p.alive) {
+        this.particleSystem.emit(p.pos.x, p.pos.y, 1, {
+          color: p.color,
+          speed: 5,
+          size: 1.5,
+          lifetime: 0.15,
+        });
+      }
     }
 
     // Update zombies
@@ -274,7 +323,13 @@ export class Game {
     }
 
     // Projectile vs wall collisions (bullets don't go through walls)
-    CollisionSystem.processProjectileWallCollision(this.projectiles, this.walls);
+    const hitWalls = CollisionSystem.processProjectileWallCollision(this.projectiles, this.walls);
+    for (const w of hitWalls) {
+      const tileX = Math.floor(w.x / TILE_SIZE);
+      const tileY = Math.floor(w.y / TILE_SIZE);
+      const key = `${tileX},${tileY}`;
+      this.wallHits.set(key, (this.wallHits.get(key) || 0) + 1);
+    }
 
     // Projectile vs zombie collisions
     const killed = CollisionSystem.processProjectileHits(this.projectiles, this.zombies);
@@ -283,6 +338,7 @@ export class Game {
       // Spawn coin pickup instead of auto-adding money
       this.coinPickups.push(new CoinPickup(z.pos.x, z.pos.y, z.moneyValue));
       this.particleSystem.bloodSplat(z.pos.x, z.pos.y, 1.5);
+      this.particleSystem.bloodDecal(z.pos.x, z.pos.y, 1.5);
       this.particleSystem.deathExplosion(z.pos.x, z.pos.y, z.config.color);
       this.camera.shake(2, 0.1);
     }
@@ -312,7 +368,25 @@ export class Game {
     for (const coin of this.coinPickups) {
       if (coin.alive) {
         coin.update(dt, this.player);
-        coin.tryCollect(this.player);
+        if (coin.tryCollect(this.player)) {
+          this.floatingTexts.push({
+            text: `+${coin.value}`,
+            x: coin.pos.x,
+            y: coin.pos.y,
+            timer: 1.2,
+            color: '#ffd54f',
+          });
+        }
+      }
+    }
+
+    // Floating text updates
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.y -= 40 * dt;
+      ft.timer -= dt;
+      if (ft.timer <= 0) {
+        this.floatingTexts.splice(i, 1);
       }
     }
 
@@ -321,23 +395,6 @@ export class Game {
 
     // Wave announcement
     this.waveAnnouncement.update(dt);
-
-    // Toggle shop overlay (game keeps running)
-    if (this.input.isPressed('KeyB')) {
-      this.shop.active = !this.shop.active;
-      if (this.shop.active) {
-        this.shop.selectedIndex = 0;
-        this.shop.buildItems();
-      }
-    }
-
-    // Handle shop input while game runs
-    if (this.shop.active) {
-      this.shop.handleInput(
-        (key) => this.input.isPressed(key),
-        this.player,
-      );
-    }
 
     // Player death
     if (!this.player.alive) {
@@ -360,6 +417,8 @@ export class Game {
     this.projectiles = [];
     this.zombies = [];
     this.coinPickups = [];
+    this.floatingTexts = [];
+    this.wallHits = new Map();
     this.particleSystem.clear();
     this.spawnSystem.reset();
     this.spawnSystem.setMapBounds(map.width, map.height);
@@ -406,13 +465,29 @@ export class Game {
     for (const z of this.zombies) {
       if (z.alive) z.draw(ctx);
     }
+
+    // Particles (blood decals, explosions) drawn before coins so coins sit on top
+    this.particleSystem.draw(ctx);
+
     for (const c of this.coinPickups) {
       if (c.alive) c.draw(ctx);
     }
     if (this.player.alive) {
       this.player.draw(ctx);
     }
-    this.particleSystem.draw(ctx);
+
+    // Floating text (world space)
+    for (const ft of this.floatingTexts) {
+      const alpha = Math.min(1, ft.timer * 2);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#000';
+      ctx.font = 'bold 14px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(ft.text, ft.x + 1, ft.y + 1); // shadow
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.globalAlpha = 1;
+    }
 
     ctx.restore();
 
@@ -480,6 +555,41 @@ export class Game {
           ctx.strokeStyle = 'rgba(0,0,0,0.3)';
           ctx.lineWidth = 1;
           ctx.strokeRect(wx, wy, TILE_SIZE, TILE_SIZE);
+
+          // Wall crack overlay (3 levels based on hit count)
+          const hitCount = this.wallHits.get(`${tx},${ty}`) || 0;
+          if (hitCount > 0) {
+            ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            if (hitCount >= 3) {
+              // Level 3: full crack network
+              ctx.moveTo(wx + 2, wy + 2);
+              ctx.lineTo(wx + TILE_SIZE / 2, wy + TILE_SIZE * 0.25);
+              ctx.lineTo(wx + TILE_SIZE - 2, wy + 2);
+              ctx.moveTo(wx + TILE_SIZE - 2, wy + TILE_SIZE - 2);
+              ctx.lineTo(wx + TILE_SIZE * 0.7, wy + TILE_SIZE / 2);
+              ctx.lineTo(wx + TILE_SIZE - 2, wy + TILE_SIZE * 0.3);
+              ctx.moveTo(wx + 2, wy + TILE_SIZE - 2);
+              ctx.lineTo(wx + TILE_SIZE * 0.3, wy + TILE_SIZE / 2);
+              ctx.lineTo(wx + 2, wy + TILE_SIZE * 0.3);
+              ctx.moveTo(wx + TILE_SIZE / 2, wy + TILE_SIZE * 0.25);
+              ctx.lineTo(wx + TILE_SIZE / 2, wy + TILE_SIZE * 0.75);
+            } else if (hitCount >= 2) {
+              // Level 2: medium cracks
+              ctx.moveTo(wx + 4, wy + 4);
+              ctx.lineTo(wx + TILE_SIZE / 2, wy + TILE_SIZE * 0.3);
+              ctx.lineTo(wx + TILE_SIZE - 4, wy + TILE_SIZE - 4);
+              ctx.moveTo(wx + TILE_SIZE - 8, wy + 8);
+              ctx.lineTo(wx + TILE_SIZE * 0.6, wy + TILE_SIZE / 2);
+            } else {
+              // Level 1: light crack
+              ctx.moveTo(wx + 6, wy + 6);
+              ctx.lineTo(wx + TILE_SIZE / 2, wy + TILE_SIZE * 0.3);
+              ctx.lineTo(wx + TILE_SIZE - 6, wy + TILE_SIZE - 6);
+            }
+            ctx.stroke();
+          }
         }
       }
     }

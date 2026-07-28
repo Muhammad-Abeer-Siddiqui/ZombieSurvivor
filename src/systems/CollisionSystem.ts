@@ -148,21 +148,25 @@ export class CollisionSystem {
   }
 
   /**
-   * Kill projectiles that hit walls
+   * Kill projectiles that hit walls.
+   * Returns wall AABBs that were hit.
    */
   static processProjectileWallCollision(
     projectiles: Projectile[],
     walls: AABB[],
-  ): void {
+  ): AABB[] {
+    const hitWalls: AABB[] = [];
     for (const p of projectiles) {
       if (!p.alive) continue;
       for (const wall of walls) {
         if (this.circleVsAABB(p.pos.x, p.pos.y, p.size, wall)) {
           p.alive = false;
+          hitWalls.push(wall);
           break;
         }
       }
     }
+    return hitWalls;
   }
 
   /**

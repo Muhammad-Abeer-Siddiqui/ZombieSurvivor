@@ -102,6 +102,26 @@ export class ParticleSystem {
     });
   }
 
+  bloodDecal(x: number, y: number, intensity: number = 1): void {
+    // Long-lasting blood splatter on ground
+    this.emit(x, y, Math.floor(5 * intensity), {
+      color: '#5a0000',
+      speed: 15,
+      size: 6,
+      lifetime: 8,
+      gravity: false,
+      spread: Math.PI * 0.8,
+    });
+    this.emit(x, y, Math.floor(3 * intensity), {
+      color: '#8a0000',
+      speed: 8,
+      size: 4,
+      lifetime: 10,
+      gravity: false,
+      spread: Math.PI * 0.5,
+    });
+  }
+
   clear(): void {
     this.particles = [];
   }

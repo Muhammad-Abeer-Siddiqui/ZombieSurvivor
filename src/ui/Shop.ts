@@ -254,7 +254,7 @@ export class Shop {
       }
     }
 
-    if (isPressed('KeyB') || isPressed('Escape')) {
+    if (isPressed('Escape')) {
       this.active = false;
       return { purchased: false, closed: true };
     }

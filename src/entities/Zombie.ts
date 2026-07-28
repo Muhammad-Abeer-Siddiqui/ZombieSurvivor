@@ -16,6 +16,13 @@ export class Zombie extends Entity {
   knockbackY: number = 0;
   private knockbackDecay: number = 0.15; // retain 15% velocity per second
 
+  // Spawn animation
+  private spawnTimer: number = 0;
+  private spawnDuration: number = 0.3;
+
+  // HP bar visibility
+  private showHpTimer: number = 0;
+
   constructor(x: number, y: number, config: ZombieConfig, speedMultiplier: number = 1, healthMultiplier: number = 1) {
     super(x, y, config.size, Math.ceil(config.health * healthMultiplier));
     this.config = config;
@@ -34,6 +41,17 @@ export class Zombie extends Entity {
 
   update(dt: number, player: Player, _obstacles?: { x: number; y: number; width: number; height: number }[]): void {
     this.updateHitFlash(dt);
+
+    // Spawn animation timer
+    if (this.spawnTimer < this.spawnDuration) {
+      this.spawnTimer = Math.min(this.spawnDuration, this.spawnTimer + dt);
+    }
+
+    // HP bar visibility timer
+    if (this.showHpTimer > 0) {
+      this.showHpTimer -= dt;
+    }
+
     if (!player.alive) return;
 
     // Basic chase AI: move toward player
@@ -94,7 +112,37 @@ export class Zombie extends Entity {
     }
   }
 
+  override takeDamage(amount: number): void {
+    this.showHpTimer = 0.5;
+    super.takeDamage(amount);
+  }
+
   protected drawShape(ctx: CanvasRenderingContext2D): void {
+    // Spawn scale animation
+    const spawnScale = Math.min(1, this.spawnTimer / this.spawnDuration || 0.01);
+    if (spawnScale < 1) {
+      ctx.scale(spawnScale, spawnScale);
+    }
+
+    // HP bar above head (only show briefly after being hit)
+    if (this.showHpTimer > 0) {
+      // Fade out in last 0.15s
+      const alpha = Math.min(1, this.showHpTimer / 0.15);
+      const barWidth = this.size * 2;
+      const barHeight = 3;
+      const barY = -this.size - 6;
+      const hpPercent = this.health / this.maxHealth;
+      // Background
+      ctx.globalAlpha = alpha * 0.6;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(-barWidth / 2, barY, barWidth, barHeight);
+      // Fill
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = hpPercent > 0.5 ? '#4caf50' : hpPercent > 0.25 ? '#ffa726' : '#ef5350';
+      ctx.fillRect(-barWidth / 2, barY, barWidth * hpPercent, barHeight);
+      ctx.globalAlpha = 1;
+    }
+
     // Body
     ctx.fillStyle = this.config.color;
     ctx.beginPath();
