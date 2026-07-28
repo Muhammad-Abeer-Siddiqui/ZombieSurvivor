@@ -258,11 +258,18 @@ export class Game {
       // Player speed lines when moving
       const moveDir = this.input.getMovementDir();
       if (moveDir.x !== 0 || moveDir.y !== 0) {
+        const isSprint = this.player.isSprinting;
         this.particleSystem.emit(
           this.player.pos.x - moveDir.x * this.player.size * 1.5,
           this.player.pos.y - moveDir.y * this.player.size * 1.5,
-          1,
-          { color: '#4fc3f7', speed: 10, size: 2, lifetime: 0.3, spread: 0.3 },
+          isSprint ? 4 : 1,
+          {
+            color: isSprint ? '#80deea' : '#4fc3f7',
+            speed: isSprint ? 25 : 10,
+            size: isSprint ? 4 : 2,
+            lifetime: isSprint ? 0.5 : 0.3,
+            spread: isSprint ? 0.5 : 0.3,
+          },
         );
       }
 

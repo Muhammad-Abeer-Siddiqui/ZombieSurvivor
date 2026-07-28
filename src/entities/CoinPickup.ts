@@ -11,13 +11,26 @@ export class CoinPickup extends Entity {
     this.value = value;
   }
 
-  update(dt: number, _player: Player): void {
+  update(dt: number, player: Player): void {
     this.lifetime -= dt;
     if (this.lifetime <= 0) {
       this.alive = false;
       return;
     }
+
+    // Fade out in the last 3 seconds
     this.bobPhase += dt * 4;
+
+    // Magnet: pull toward player when close enough
+    const dx = player.pos.x - this.pos.x;
+    const dy = player.pos.y - this.pos.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    const magnetRange = 120;
+    if (dist < magnetRange && dist > 1) {
+      const pullSpeed = 180 * (1 - dist / magnetRange);
+      this.pos.x += (dx / dist) * pullSpeed * dt;
+      this.pos.y += (dy / dist) * pullSpeed * dt;
+    }
   }
 
   protected drawShape(ctx: CanvasRenderingContext2D): void {

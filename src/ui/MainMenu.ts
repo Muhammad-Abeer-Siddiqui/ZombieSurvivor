@@ -55,8 +55,8 @@ export class MainMenu {
     ctx.fillStyle = '#555';
     ctx.font = '12px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('WASD: Move  |  Mouse: Aim & Shoot  |  R: Reload  |  1/2: Switch Weapon', CANVAS_WIDTH / 2, 550);
-    ctx.fillText('B: Shop  |  ↑↓ Navigate  |  ENTER Select', CANVAS_WIDTH / 2, 580);
+    ctx.fillText('WASD: Move  |  Shift: Sprint  |  Mouse: Aim & Shoot  |  R: Reload', CANVAS_WIDTH / 2, 550);
+    ctx.fillText('1/2: Switch Weapon  |  B: Shop  |  ↑↓ Navigate  |  ENTER Select', CANVAS_WIDTH / 2, 580);
   }
 
   private drawDecorations(ctx: CanvasRenderingContext2D): void {

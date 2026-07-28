@@ -23,6 +23,9 @@ export class HUD {
     // Shield bar (always visible under health)
     this.drawShieldBar(ctx, player);
 
+    // Stamina bar (under shield)
+    this.drawStaminaBar(ctx, player);
+
     // Reload circle animation (center screen)
     this.drawReloadIndicator(ctx, player);
   }
@@ -121,6 +124,27 @@ export class HUD {
     ctx.font = '9px monospace';
     ctx.textAlign = 'center';
     ctx.fillText(`SHIELD ${Math.ceil(player.shield)}/${player.maxShield || 0}`, x + width / 2, y + 7);
+  }
+
+  private drawStaminaBar(ctx: CanvasRenderingContext2D, player: Player): void {
+    const x = 20;
+    const y = 56; // just below shield bar (8 height + 4 gap)
+    const width = 200;
+    const height = 6;
+
+    // Background
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(x, y, width, height);
+
+    // Stamina fill
+    const staminaPercent = player.sprintTimer / player.sprintDuration;
+    ctx.fillStyle = staminaPercent > 0.5 ? '#ffd54f' : staminaPercent > 0.25 ? '#ffa726' : '#ef5350';
+    ctx.fillRect(x, y, width * staminaPercent, height);
+
+    // Border
+    ctx.strokeStyle = 'rgba(255, 213, 79, 0.3)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, width, height);
   }
 
   private drawReloadIndicator(ctx: CanvasRenderingContext2D, player: Player): void {
