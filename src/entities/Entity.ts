@@ -9,6 +9,10 @@ export abstract class Entity {
   alive: boolean = true;
   angle: number = 0; // radians, direction entity is facing
 
+  // Hit flash
+  protected hitFlashTimer: number = 0;
+  protected hitFlashDuration: number = 0.3;
+
   constructor(x: number, y: number, size: number, health: number) {
     this.pos = vec2(x, y);
     this.size = size;
@@ -22,6 +26,14 @@ export abstract class Entity {
     ctx.save();
     ctx.translate(this.pos.x, this.pos.y);
     this.drawShape(ctx);
+    // Red hit flash overlay
+    if (this.hitFlashTimer > 0) {
+      const alpha = Math.min(1, this.hitFlashTimer / this.hitFlashDuration) * 0.4;
+      ctx.fillStyle = `rgba(255, 0, 0, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.size + 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -31,9 +43,16 @@ export abstract class Entity {
 
   takeDamage(amount: number): void {
     this.health -= amount;
+    this.hitFlashTimer = this.hitFlashDuration;
     if (this.health <= 0) {
       this.health = 0;
       this.alive = false;
+    }
+  }
+
+  protected updateHitFlash(dt: number): void {
+    if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer -= dt;
     }
   }
 

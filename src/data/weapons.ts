@@ -9,6 +9,8 @@ export interface WeaponConfig {
   range: number;
   cost: number;
   color: string;
+  magazineSize: number;
+  reloadTime: number;
 }
 
 export const WEAPONS: Record<string, WeaponConfig> = {
@@ -23,11 +25,13 @@ export const WEAPONS: Record<string, WeaponConfig> = {
     range: 500,
     cost: 0,
     color: '#ffd54f',
+    magazineSize: 12,
+    reloadTime: 1.0,
   },
   shotgun: {
     id: 'shotgun',
     name: 'Shotgun',
-    damage: 15,
+    damage: 50,
     fireRate: 1.5,
     speed: 500,
     spread: 0.3,
@@ -35,11 +39,13 @@ export const WEAPONS: Record<string, WeaponConfig> = {
     range: 300,
     cost: 200,
     color: '#ff8a65',
+    magazineSize: 6,
+    reloadTime: 1.5,
   },
   smg: {
     id: 'smg',
     name: 'SMG',
-    damage: 13,
+    damage: 17,
     fireRate: 10,
     speed: 550,
     spread: 0.15,
@@ -47,6 +53,8 @@ export const WEAPONS: Record<string, WeaponConfig> = {
     range: 400,
     cost: 350,
     color: '#4dd0e1',
+    magazineSize: 30,
+    reloadTime: 1.5,
   },
   rifle: {
     id: 'rifle',
@@ -59,6 +67,8 @@ export const WEAPONS: Record<string, WeaponConfig> = {
     range: 700,
     cost: 500,
     color: '#ce93d8',
+    magazineSize: 20,
+    reloadTime: 2.0,
   },
 };
 

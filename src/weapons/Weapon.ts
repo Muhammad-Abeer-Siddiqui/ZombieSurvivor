@@ -6,9 +6,15 @@ export class Weapon {
   cooldownTimer: number = 0;
   unlocked: boolean;
 
+  // Ammo
+  currentAmmo: number;
+  isReloading: boolean = false;
+  reloadTimer: number = 0;
+
   constructor(config: WeaponConfig, unlocked: boolean = false) {
     this.config = config;
     this.unlocked = unlocked;
+    this.currentAmmo = config.magazineSize;
   }
 
   get damage(): number {
@@ -24,13 +30,22 @@ export class Weapon {
   }
 
   canFire(): boolean {
-    return this.unlocked && this.cooldownTimer <= 0;
+    return this.unlocked && this.cooldownTimer <= 0 && this.currentAmmo > 0 && !this.isReloading;
+  }
+
+  reload(): void {
+    if (this.isReloading) return;
+    if (this.currentAmmo >= this.config.magazineSize) return;
+    this.isReloading = true;
+    this.reloadTimer = this.config.reloadTime;
   }
 
   fire(x: number, y: number, angle: number): Projectile[] {
     if (!this.canFire()) return [];
 
     this.cooldownTimer = 1 / this.config.fireRate;
+    this.currentAmmo--;
+
     const projectiles: Projectile[] = [];
 
     for (let i = 0; i < this.config.pellets; i++) {
@@ -51,8 +66,18 @@ export class Weapon {
   }
 
   update(dt: number): void {
+    // Weapon cooldown
     if (this.cooldownTimer > 0) {
       this.cooldownTimer -= dt;
+    }
+
+    // Reload timer
+    if (this.isReloading) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        this.currentAmmo = this.config.magazineSize;
+        this.isReloading = false;
+      }
     }
   }
 }

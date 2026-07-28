@@ -33,6 +33,7 @@ export class Zombie extends Entity {
   }
 
   update(dt: number, player: Player, _obstacles?: { x: number; y: number; width: number; height: number }[]): void {
+    this.updateHitFlash(dt);
     if (!player.alive) return;
 
     // Basic chase AI: move toward player

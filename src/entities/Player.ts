@@ -52,6 +52,8 @@ export class Player extends Entity {
   }
 
   update(dt: number, input: Input, camera: Camera): void {
+    this.updateHitFlash(dt);
+
     // Movement
     const dir = input.getMovementDir();
     this.pos.x += dir.x * this.speed * dt;
@@ -71,12 +73,19 @@ export class Player extends Entity {
       this.health = Math.min(this.maxHealth, this.health + this.healthRegen * dt);
     }
 
-    // Weapon switching (number keys)
+    // Weapon switching (1 = pistol, 2 = secondary weapon)
     if (input.isPressed('Digit1')) this.currentWeaponIndex = 0;
     if (input.isPressed('Digit2') && this.weapons.length > 1) this.currentWeaponIndex = 1;
-    if (input.isPressed('Digit3') && this.weapons.length > 2) this.currentWeaponIndex = 2;
 
-    // Update current weapon cooldown
+    // Reload (R key) or auto-reload when empty
+    if (input.isPressed('KeyR')) {
+      this.currentWeapon.reload();
+    }
+    if (this.currentWeapon.currentAmmo <= 0 && !this.currentWeapon.isReloading) {
+      this.currentWeapon.reload();
+    }
+
+    // Update weapons (cooldowns + reload timers)
     this.weapons.forEach(w => w.update(dt));
 
     // Apply knockback (decays over time)
@@ -101,6 +110,8 @@ export class Player extends Entity {
 
   override takeDamage(amount: number): void {
     if (this.invincibleTimer > 0) return;
+
+    this.hitFlashTimer = this.hitFlashDuration;
 
     // Shield absorbs damage first
     if (this.shield > 0) {
@@ -135,9 +146,14 @@ export class Player extends Entity {
     const config = WEAPONS[weaponId];
     if (!config) return false;
 
-    this.weapons.push(new Weapon(config, true));
-    // Switch to new weapon
-    this.currentWeaponIndex = this.weapons.length - 1;
+    // Replace secondary weapon if we already have one, otherwise add it
+    if (this.weapons.length > 1) {
+      this.weapons[1] = new Weapon(config, true);
+    } else {
+      this.weapons.push(new Weapon(config, true));
+    }
+    // Switch to the new weapon
+    this.currentWeaponIndex = Math.min(this.weapons.length - 1, 1);
     return true;
   }
 

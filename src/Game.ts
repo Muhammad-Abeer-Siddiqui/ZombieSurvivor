@@ -3,6 +3,7 @@ import { Camera } from './Camera';
 import { Player } from './entities/Player';
 import { Projectile } from './entities/Projectile';
 import { Zombie } from './entities/Zombie';
+import { CoinPickup } from './entities/CoinPickup';
 import { CollisionSystem, AABB } from './systems/CollisionSystem';
 import { SpawnSystem } from './systems/SpawnSystem';
 import { DifficultySystem } from './systems/DifficultySystem';
@@ -33,6 +34,7 @@ export class Game {
   private player!: Player;
   private projectiles: Projectile[] = [];
   private zombies: Zombie[] = [];
+  private coinPickups: CoinPickup[] = [];
   private particleSystem: ParticleSystem;
   private spawnSystem: SpawnSystem;
   private difficultySystem: DifficultySystem;
@@ -111,9 +113,6 @@ export class Game {
       case GameState.Paused:
         this.updatePaused();
         break;
-      case GameState.Shop:
-        this.updateShop();
-        break;
       case GameState.MapSelect:
         this.updateMapSelect();
         break;
@@ -138,10 +137,6 @@ export class Game {
       case GameState.Paused:
         this.drawPlaying();
         this.drawPauseOverlay();
-        break;
-      case GameState.Shop:
-        this.drawPlaying();
-        this.shop.draw(ctx, this.player, (cost) => this.shop.canAfford(cost, this.player));
         break;
       case GameState.MapSelect:
         this.mapSelect.draw(ctx);
@@ -172,18 +167,6 @@ export class Game {
     }
     if (this.input.isPressed('Escape')) {
       this.state = GameState.Menu;
-    }
-  }
-
-  // ============ Shop ============
-
-  private updateShop(): void {
-    const result = this.shop.handleInput(
-      (key) => this.input.isPressed(key),
-      this.player,
-    );
-    if (result.closed) {
-      this.state = GameState.Playing;
     }
   }
 
@@ -297,7 +280,8 @@ export class Game {
     const killed = CollisionSystem.processProjectileHits(this.projectiles, this.zombies);
     for (const z of killed) {
       this.player.kills++;
-      this.player.addMoney(z.moneyValue);
+      // Spawn coin pickup instead of auto-adding money
+      this.coinPickups.push(new CoinPickup(z.pos.x, z.pos.y, z.moneyValue));
       this.particleSystem.bloodSplat(z.pos.x, z.pos.y, 1.5);
       this.particleSystem.deathExplosion(z.pos.x, z.pos.y, z.config.color);
       this.camera.shake(2, 0.1);
@@ -322,6 +306,15 @@ export class Game {
     // Cleanup
     this.projectiles = this.projectiles.filter((p) => p.alive);
     this.zombies = this.zombies.filter((z) => z.alive);
+    this.coinPickups = this.coinPickups.filter((c) => c.alive);
+
+    // Coin pickup collection
+    for (const coin of this.coinPickups) {
+      if (coin.alive) {
+        coin.update(dt, this.player);
+        coin.tryCollect(this.player);
+      }
+    }
 
     // Particles
     this.particleSystem.update(dt);
@@ -329,12 +322,21 @@ export class Game {
     // Wave announcement
     this.waveAnnouncement.update(dt);
 
-    // Open shop
+    // Toggle shop overlay (game keeps running)
     if (this.input.isPressed('KeyB')) {
-      this.shop.active = true;
-      this.shop.selectedIndex = 0;
-      this.shop.buildItems();
-      this.state = GameState.Shop;
+      this.shop.active = !this.shop.active;
+      if (this.shop.active) {
+        this.shop.selectedIndex = 0;
+        this.shop.buildItems();
+      }
+    }
+
+    // Handle shop input while game runs
+    if (this.shop.active) {
+      this.shop.handleInput(
+        (key) => this.input.isPressed(key),
+        this.player,
+      );
     }
 
     // Player death
@@ -357,6 +359,7 @@ export class Game {
     // Reset
     this.projectiles = [];
     this.zombies = [];
+    this.coinPickups = [];
     this.particleSystem.clear();
     this.spawnSystem.reset();
     this.spawnSystem.setMapBounds(map.width, map.height);
@@ -403,6 +406,9 @@ export class Game {
     for (const z of this.zombies) {
       if (z.alive) z.draw(ctx);
     }
+    for (const c of this.coinPickups) {
+      if (c.alive) c.draw(ctx);
+    }
     if (this.player.alive) {
       this.player.draw(ctx);
     }
@@ -413,6 +419,11 @@ export class Game {
     // HUD is drawn in screen space (no zoom)
     this.hud.draw(ctx, this.player, this.waveAnnouncement.isActive());
     this.waveAnnouncement.draw(ctx);
+
+    // Shop overlay (game keeps running behind it)
+    if (this.shop.active) {
+      this.shop.draw(ctx, this.player, (cost) => this.shop.canAfford(cost, this.player));
+    }
   }
 
   private drawMap(): void {
