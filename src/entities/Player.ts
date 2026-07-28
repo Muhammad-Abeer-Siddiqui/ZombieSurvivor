@@ -1,0 +1,187 @@
+import { Entity } from './Entity';
+import { Input } from '../Input';
+import { Weapon } from '../weapons/Weapon';
+import { WEAPONS, WeaponId } from '../data/weapons';
+import {
+  PLAYER_SPEED,
+  PLAYER_MAX_HEALTH,
+  PLAYER_SIZE,
+  PLAYER_INVINCIBLE_TIME,
+  CANVAS_WIDTH,
+  CANVAS_HEIGHT,
+  COLORS,
+} from '../utils/constants';
+import { Vec2, angleBetween } from '../utils/math';
+import { Camera } from '../Camera';
+import { Projectile } from './Projectile';
+
+export class Player extends Entity {
+  weapons: Weapon[] = [];
+  currentWeaponIndex: number = 0;
+  invincibleTimer: number = 0;
+  kills: number = 0;
+  money: number = 0;
+  wave: number = 1;
+
+  // Powerups
+  speedBonus: number = 0;
+  damageBonus: number = 0;
+  healthRegen: number = 0;
+  shield: number = 0;
+  maxShield: number = 0;
+
+  // Recoil / screen shake reference
+  camera: Camera | null = null;
+
+  // Knockback
+  knockbackX: number = 0;
+  knockbackY: number = 0;
+
+  constructor(x: number, y: number) {
+    super(x, y, PLAYER_SIZE, PLAYER_MAX_HEALTH);
+    // Give the player a pistol by default
+    this.weapons.push(new Weapon(WEAPONS.pistol, true));
+  }
+
+  get currentWeapon(): Weapon {
+    return this.weapons[this.currentWeaponIndex];
+  }
+
+  get speed(): number {
+    return PLAYER_SPEED + this.speedBonus;
+  }
+
+  update(dt: number, input: Input, camera: Camera): void {
+    // Movement
+    const dir = input.getMovementDir();
+    this.pos.x += dir.x * this.speed * dt;
+    this.pos.y += dir.y * this.speed * dt;
+
+    // Mouse aiming (convert screen coords to world coords using camera)
+    const worldMouse = camera.screenToWorld(input.mousePos.x, input.mousePos.y);
+    this.angle = angleBetween(this.pos, worldMouse);
+
+    // Invincibility timer
+    if (this.invincibleTimer > 0) {
+      this.invincibleTimer -= dt;
+    }
+
+    // Health regen
+    if (this.healthRegen > 0 && this.health < this.maxHealth) {
+      this.health = Math.min(this.maxHealth, this.health + this.healthRegen * dt);
+    }
+
+    // Weapon switching (number keys)
+    if (input.isPressed('Digit1')) this.currentWeaponIndex = 0;
+    if (input.isPressed('Digit2') && this.weapons.length > 1) this.currentWeaponIndex = 1;
+    if (input.isPressed('Digit3') && this.weapons.length > 2) this.currentWeaponIndex = 2;
+
+    // Update current weapon cooldown
+    this.weapons.forEach(w => w.update(dt));
+
+    // Apply knockback (decays over time)
+    if (Math.abs(this.knockbackX) > 0.5 || Math.abs(this.knockbackY) > 0.5) {
+      this.pos.x += this.knockbackX * dt;
+      this.pos.y += this.knockbackY * dt;
+      const factor = Math.pow(0.15, dt);
+      this.knockbackX *= factor;
+      this.knockbackY *= factor;
+    }
+  }
+
+  tryShoot(input: Input): Projectile[] {
+    if (!input.mouseDown) return [];
+    const projectiles = this.currentWeapon.fire(
+      this.pos.x,
+      this.pos.y,
+      this.angle,
+    );
+    return projectiles;
+  }
+
+  override takeDamage(amount: number): void {
+    if (this.invincibleTimer > 0) return;
+
+    // Shield absorbs damage first
+    if (this.shield > 0) {
+      const absorbed = Math.min(this.shield, amount);
+      this.shield -= absorbed;
+      amount -= absorbed;
+      if (amount <= 0) {
+        this.invincibleTimer = PLAYER_INVINCIBLE_TIME;
+        return;
+      }
+    }
+
+    this.health -= amount;
+    this.invincibleTimer = PLAYER_INVINCIBLE_TIME;
+
+    // Screen shake
+    if (this.camera) {
+      this.camera.shake(8, 0.2);
+    }
+
+    if (this.health <= 0) {
+      this.health = 0;
+      this.alive = false;
+    }
+  }
+
+  addWeapon(weaponId: WeaponId): boolean {
+    // Check if already owned
+    const owned = this.weapons.some(w => w.config.id === weaponId);
+    if (owned) return false;
+
+    const config = WEAPONS[weaponId];
+    if (!config) return false;
+
+    this.weapons.push(new Weapon(config, true));
+    // Switch to new weapon
+    this.currentWeaponIndex = this.weapons.length - 1;
+    return true;
+  }
+
+  addMoney(amount: number): void {
+    this.money += amount;
+  }
+
+  setWave(wave: number): void {
+    this.wave = wave;
+  }
+
+  protected drawShape(ctx: CanvasRenderingContext2D): void {
+    const flash = this.invincibleTimer > 0 && Math.sin(this.invincibleTimer * 30) > 0;
+
+    if (flash) {
+      ctx.globalAlpha = 0.5;
+    }
+
+    // Body
+    ctx.fillStyle = COLORS.player;
+    ctx.beginPath();
+    ctx.arc(0, 0, this.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = COLORS.playerOutline;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Direction indicator (gun barrel)
+    ctx.strokeStyle = COLORS.playerOutline;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(this.angle) * this.size * 1.6, Math.sin(this.angle) * this.size * 1.6);
+    ctx.stroke();
+
+    // Shield visual
+    if (this.shield > 0) {
+      ctx.strokeStyle = `rgba(100, 200, 255, ${0.3 + Math.sin(Date.now() * 0.005) * 0.1})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.size + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+  }
+}
