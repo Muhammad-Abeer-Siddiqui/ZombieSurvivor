@@ -21,7 +21,7 @@ export class GameOverScreen {
     const stats = [
       `Wave Reached: ${player.wave}`,
       `Zombies Killed: ${player.kills}`,
-      `Money Earned: $${player.money}`,
+      `Total Money Earned: $${player.totalMoneyEarned}`,
     ];
 
     const startY = 300;

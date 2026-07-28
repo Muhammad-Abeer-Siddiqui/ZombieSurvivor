@@ -21,6 +21,7 @@ export class Player extends Entity {
   invincibleTimer: number = 0;
   kills: number = 0;
   money: number = 0;
+  totalMoneyEarned: number = 0;
   wave: number = 1;
 
   // Powerups
@@ -195,6 +196,7 @@ export class Player extends Entity {
 
   addMoney(amount: number): void {
     this.money += amount;
+    this.totalMoneyEarned += amount;
   }
 
   setWave(wave: number): void {
