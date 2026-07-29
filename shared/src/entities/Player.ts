@@ -1,0 +1,203 @@
+import { Entity } from './Entity';
+import { Weapon } from '../weapons/Weapon';
+import { WEAPONS, WeaponId } from '../data/weapons';
+import { Vec2, angleBetween } from '../utils/math';
+import {
+  PLAYER_SPEED,
+  PLAYER_MAX_HEALTH,
+  PLAYER_SIZE,
+  PLAYER_INVINCIBLE_TIME,
+} from '../utils/constants';
+import { Projectile } from './Projectile';
+
+/** Pure data input packet that the server can process */
+export interface PlayerInput {
+  moveX: number;       // -1, 0, or 1
+  moveY: number;       // -1, 0, or 1
+  aimAngle: number;    // radians
+  shooting: boolean;
+  sprinting: boolean;
+  reloading: boolean;
+  switchToSlot: number; // -1 = no switch, 0 or 1
+  sequence: number;    // monotonic counter
+}
+
+export class Player extends Entity {
+  weapons: Weapon[] = [];
+  currentWeaponIndex: number = 0;
+  invincibleTimer: number = 0;
+  kills: number = 0;
+  money: number = 0;
+  totalMoneyEarned: number = 0;
+  wave: number = 1;
+
+  // Powerups
+  speedBonus: number = 0;
+  damageBonus: number = 0;
+  healthRegen: number = 0;
+  shield: number = 0;
+  maxShield: number = 0;
+
+  // Knockback
+  knockbackX: number = 0;
+  knockbackY: number = 0;
+
+  // Sprint
+  sprintTimer: number = 1.5;
+  readonly sprintDuration: number = 1.5;
+  isSprinting: boolean = false;
+  readonly sprintSpeedMultiplier: number = 1.6;
+  readonly sprintDrainRate: number = 2.14;
+  readonly sprintReplenishRate: number = 0.5;
+
+  constructor(x: number, y: number) {
+    super(x, y, PLAYER_SIZE, PLAYER_MAX_HEALTH);
+    this.weapons.push(new Weapon(WEAPONS.pistol, true));
+  }
+
+  get currentWeapon(): Weapon {
+    return this.weapons[this.currentWeaponIndex];
+  }
+
+  get speed(): number {
+    return PLAYER_SPEED + this.speedBonus;
+  }
+
+  /** Update player from an input packet (used by server and client-side prediction) */
+  updateFromInput(dt: number, input: PlayerInput): void {
+    this.updateHitFlash(dt);
+    this.updateSprint(dt, input.sprinting);
+    this.applyMovement(dt, input.moveX, input.moveY);
+    this.angle = input.aimAngle;
+    this.updateInvincibility(dt);
+    this.updateHealthRegen(dt);
+    this.handleWeaponSwitch(input.switchToSlot);
+    this.handleReload(input.reloading);
+    this.weapons.forEach(w => w.update(dt));
+    this.applyKnockback(dt);
+  }
+
+  /** Server-side: try to shoot, returns projectiles created */
+  tryShoot(shooting: boolean, ownerId: string = ''): Projectile[] {
+    if (!shooting) return [];
+    const projectiles = this.currentWeapon.fire(
+      this.pos.x,
+      this.pos.y,
+      this.angle,
+      this.damageBonus,
+    );
+    for (const p of projectiles) {
+      p.ownerId = ownerId;
+    }
+    return projectiles;
+  }
+
+  private updateSprint(dt: number, sprinting: boolean): void {
+    if (sprinting && this.sprintTimer > 0) {
+      this.isSprinting = true;
+      this.sprintTimer -= dt * this.sprintDrainRate;
+      if (this.sprintTimer <= 0) {
+        this.sprintTimer = 0;
+        this.isSprinting = false;
+      }
+    } else {
+      this.isSprinting = false;
+      if (this.sprintTimer < this.sprintDuration) {
+        this.sprintTimer = Math.min(this.sprintDuration, this.sprintTimer + dt * this.sprintReplenishRate);
+      }
+    }
+  }
+
+  private applyMovement(dt: number, mx: number, my: number): void {
+    let currentSpeed = this.speed;
+    if (this.isSprinting) {
+      currentSpeed *= this.sprintSpeedMultiplier;
+    }
+    // mx/my are already normalized from PlayerInput (Input.getMovementDir)
+    this.pos.x += mx * currentSpeed * dt;
+    this.pos.y += my * currentSpeed * dt;
+  }
+
+  private updateInvincibility(dt: number): void {
+    if (this.invincibleTimer > 0) {
+      this.invincibleTimer -= dt;
+    }
+  }
+
+  private updateHealthRegen(dt: number): void {
+    if (this.healthRegen > 0 && this.health < this.maxHealth) {
+      this.health = Math.min(this.maxHealth, this.health + this.healthRegen * dt);
+    }
+  }
+
+  private handleWeaponSwitch(slot: number): void {
+    if (slot === 0) this.currentWeaponIndex = 0;
+    if (slot === 1 && this.weapons.length > 1) this.currentWeaponIndex = 1;
+  }
+
+  private handleReload(reloading: boolean): void {
+    if (reloading) this.currentWeapon.reload();
+    if (this.currentWeapon.currentAmmo <= 0 && !this.currentWeapon.isReloading) {
+      this.currentWeapon.reload();
+    }
+  }
+
+  private applyKnockback(dt: number): void {
+    if (Math.abs(this.knockbackX) > 0.5 || Math.abs(this.knockbackY) > 0.5) {
+      this.pos.x += this.knockbackX * dt;
+      this.pos.y += this.knockbackY * dt;
+      const factor = Math.pow(0.15, dt);
+      this.knockbackX *= factor;
+      this.knockbackY *= factor;
+    }
+  }
+
+  override takeDamage(amount: number): void {
+    if (this.invincibleTimer > 0) return;
+
+    this.hitFlashTimer = this.hitFlashDuration;
+
+    if (this.shield > 0) {
+      const absorbed = Math.min(this.shield, amount);
+      this.shield -= absorbed;
+      amount -= absorbed;
+      if (amount <= 0) {
+        this.invincibleTimer = PLAYER_INVINCIBLE_TIME;
+        return;
+      }
+    }
+
+    this.health -= amount;
+    this.invincibleTimer = PLAYER_INVINCIBLE_TIME;
+
+    if (this.health <= 0) {
+      this.health = 0;
+      this.alive = false;
+    }
+  }
+
+  addWeapon(weaponId: WeaponId): boolean {
+    const owned = this.weapons.some(w => w.config.id === weaponId);
+    if (owned) return false;
+
+    const config = WEAPONS[weaponId];
+    if (!config) return false;
+
+    if (this.weapons.length > 1) {
+      this.weapons[1] = new Weapon(config, true);
+    } else {
+      this.weapons.push(new Weapon(config, true));
+    }
+    this.currentWeaponIndex = Math.min(this.weapons.length - 1, 1);
+    return true;
+  }
+
+  addMoney(amount: number): void {
+    this.money += amount;
+    this.totalMoneyEarned += amount;
+  }
+
+  setWave(wave: number): void {
+    this.wave = wave;
+  }
+}

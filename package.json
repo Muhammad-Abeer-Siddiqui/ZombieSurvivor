@@ -2,11 +2,12 @@
   "name": "zombie-survivor",
   "private": true,
   "version": "1.0.0",
-  "type": "module",
+  "workspaces": ["shared", "client", "server"],
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
-    "preview": "vite preview"
+    "dev": "npm run dev --workspace=client",
+    "dev:server": "npm run dev --workspace=server",
+    "build": "npm run build --workspace=shared && npm run build --workspace=client",
+    "build:server": "npm run build --workspace=shared && npm run build --workspace=server"
   },
   "devDependencies": {
     "typescript": "^5.5.0",
