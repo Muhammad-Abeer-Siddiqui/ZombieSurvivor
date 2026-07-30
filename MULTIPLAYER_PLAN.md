@@ -1,6 +1,6 @@
 # Multiplayer Co-op Plan
 
-> **Status:** Ready for implementation (planned 2026-07-28)
+> **Status:** Phase 3 complete (core networking + rendering). Ready for Phase 4.
 > **Approach:** Dedicated server with Colyseus (free, MIT-licensed)
 > **Players:** 3-4 player co-op
 > **Cost:** $0 — Client on Vercel free tier, server on Railway free tier
@@ -90,19 +90,25 @@ Create monorepo structure and extract shared game logic.
 | 2.9 | Per-player money, kills, weapons | `server/src/rooms/GameRoom.ts` |
 | 2.10 | **Verify: server starts on :2567** | `npm run dev:server` |
 
-### Phase 3: Client Networking (~4-6h)
+### Phase 3: Client Networking ✅
 
-| Step | What | Files |
-|------|------|-------|
-| 3.1 | Install colyseus.js | `client/package.json` |
-| 3.2 | NetworkManager (connection, input, state) | `client/src/networking/NetworkManager.ts` |
-| 3.3 | InputCollector (keyboard→PlayerInput) | `client/src/networking/InputCollector.ts` |
-| 3.4 | Interpolator (snapshot buffer, 100ms delay) | `client/src/networking/Interpolator.ts` |
-| 3.5 | PlayerRenderer (circle + gun + name + HP) | `client/src/entities/PlayerRenderer.ts` |
-| 3.6 | ZombieRenderer (colored circle + eyes + HP) | `client/src/entities/ZombieRenderer.ts` |
-| 3.7 | ProjectileRenderer, CoinPickupRenderer | `client/src/entities/*Renderer.ts` |
-| 3.8 | Refactor Game.ts for multiplayer path | `client/src/Game.ts` |
-| 3.9 | **Verify: two tabs connect + see each other** | Manual test |
+| Step | What | Status |
+|------|------|--------|
+| 3.1 | Install colyseus.js | ✅ Done |
+| 3.2 | NetworkManager (connection, input, state) | ✅ `client/src/networking/NetworkManager.ts` |
+| 3.3 | InputCollector (keyboard→PlayerInput) | ✅ `client/src/networking/InputCollector.ts` |
+| 3.4 | Interpolator | ⏭️ Postponed to Phase 5 (client prediction) |
+| 3.5 | PlayerRenderer (multiplayer) | ✅ `client/src/networking/MultiplayerRenderer.ts` |
+| 3.6 | ZombieRenderer (multiplayer) | ✅ `client/src/networking/MultiplayerRenderer.ts` |
+| 3.7 | ProjectileRenderer, CoinPickupRenderer | ✅ `client/src/networking/MultiplayerRenderer.ts` |
+| 3.8 | Game.ts multiplayer path | ✅ MultiplayerLobby + MultiplayerPlaying states |
+| 3.9 | Verify: two tabs connect | 🔲 Manual test needed |
+
+**Bug fixes applied during Phase 3:**
+- Coins no longer pass through walls (coin wall collision resolution)
+- Zombies no longer attack through corner walls (line-of-sight check via Liang-Barsky)
+- Zombie damage now properly applied to targeted player on server (was `targetId: ''`)
+- `assignIds()` now called in server game loop (entities were missing server IDs)
 
 ### Phase 4: UI & Lobby (~3-4h)
 

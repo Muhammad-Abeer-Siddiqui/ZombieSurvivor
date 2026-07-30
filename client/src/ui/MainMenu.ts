@@ -2,7 +2,7 @@ import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
 
 export class MainMenu {
   selectedOption: number = 0;
-  private readonly options = ['Start Game'];
+  private readonly options = ['Start Game', 'Multiplayer'];
 
   draw(ctx: CanvasRenderingContext2D): void {
     // Background
@@ -82,6 +82,7 @@ export class MainMenu {
     }
     if (isPressed('Enter') || isPressed('Space')) {
       if (this.selectedOption === 0) return 'start';
+      if (this.selectedOption === 1) return 'multiplayer';
     }
     return null;
   }

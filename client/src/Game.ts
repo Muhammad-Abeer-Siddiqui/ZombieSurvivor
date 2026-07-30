@@ -5,8 +5,10 @@ import {
   Projectile, Zombie, CoinPickup,
   CollisionSystem, AABB,
   SpawnSystem, DifficultySystem,
-  MAPS, MapConfig,
+  MAPS, MapConfig, regenerateTiles,
+  GameRoomState,
   angleBetween,
+  PLAYER_SPEED, PLAYER_SIZE,
   TILE_SIZE, WAVE_DURATION,
 } from '@zombie-survivor/shared';
 import { ParticleSystem } from './systems/ParticleSystem';
@@ -20,15 +22,21 @@ import { PlayerRenderer } from './entities/PlayerRenderer';
 import { ZombieRenderer } from './entities/ZombieRenderer';
 import { ProjectileRenderer } from './entities/ProjectileRenderer';
 import { CoinPickupRenderer } from './entities/CoinPickupRenderer';
-import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from './utils/constants';
+import { NetworkManager } from './networking/NetworkManager';
+import { InputCollector } from './networking/InputCollector';
+import { MultiplayerRenderer } from './networking/MultiplayerRenderer';
+import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS, PLAYER_COLORS } from './utils/constants';
 
 enum GameState {
   Menu,
+  MultiplayerMenu, // Create/Join room, name, color
   Playing,
   Paused,
   Shop,
   MapSelect,
   GameOver,
+  MultiplayerLobby,
+  MultiplayerPlaying,
 }
 
 export class Game {
@@ -41,6 +49,10 @@ export class Game {
   private zombies: Zombie[] = [];
   private coinPickups: CoinPickup[] = [];
   private particleSystem: ParticleSystem;
+  private mpParticleSystem: ParticleSystem;
+  /** Track zombie positions/colors between frames for death-particle detection in MP */
+  private prevMpZombieKeys: Set<string> = new Set();
+  private mpZombieData: Map<string, { x: number; y: number; color: string }> = new Map();
 
   // Renderers
   private playerRenderer: PlayerRenderer;
@@ -64,6 +76,28 @@ export class Game {
   private mapSelect: MapSelect;
   private waveAnnouncement: WaveAnnouncement;
 
+  // Multiplayer
+  private networkManager: NetworkManager;
+  private inputCollector: InputCollector;
+  private multiplayerRenderer: MultiplayerRenderer;
+  private mpState: GameRoomState | null = null;
+  private mySessionId: string = '';
+  private connectionMessage: string = '';
+  private mpConnecting: boolean = false;
+  private coinBobPhases: Map<string, number> = new Map();
+  private mpInputTimer: number = 0;
+  private readonly MP_INPUT_INTERVAL = 1 / 30;
+  private mpLastWave: number = 0;
+
+  // Room system state
+  private mpMenuMode: 'create' | 'join' = 'create';
+  private mpPlayerName: string = '';
+  private mpPlayerColor: string = PLAYER_COLORS[0];
+  private mpRoomCode: string = '';
+  private mpActiveTextField: 'none' | 'name' | 'code' = 'none';
+  private mpSelectedColorIndex: number = 0;
+  private mpMenuCursor: number = 0;
+
   // Map
   private currentMap!: MapConfig;
   private walls: AABB[] = [];
@@ -80,6 +114,7 @@ export class Game {
     this.input = new Input(canvas);
     this.camera = new Camera();
     this.particleSystem = new ParticleSystem();
+    this.mpParticleSystem = new ParticleSystem();
     this.spawnSystem = new SpawnSystem();
     this.difficultySystem = new DifficultySystem();
 
@@ -95,6 +130,57 @@ export class Game {
     this.gameOverScreen = new GameOverScreen();
     this.mapSelect = new MapSelect();
     this.waveAnnouncement = new WaveAnnouncement();
+
+    // Multiplayer
+    this.networkManager = new NetworkManager();
+    this.inputCollector = new InputCollector();
+    this.multiplayerRenderer = new MultiplayerRenderer();
+
+    // Network callbacks
+    this.networkManager.onStateChange = (state: GameRoomState) => {
+      this.mpState = state;
+
+      // Transition lobby → playing when server starts game
+      if (state.status === 'playing' && this.state === GameState.MultiplayerLobby) {
+        const map = MAPS[state.mapIndex] || this.findMapForState(state);
+        this.currentMap = map;
+        // Regenerate tiles using the server's seed so all clients see the same map
+        if (state.mapSeed && state.mapSeed !== 0) {
+          regenerateTiles(map, state.mapSeed);
+        }
+        this.walls = CollisionSystem.getWallRects(map.tiles, map.width, map.height);
+        this.mySessionId = this.networkManager.sessionId;
+        this.camera.pos = { x: state.mapWidth * 16, y: state.mapHeight * 16 };
+        this.camera.setZoom(1);
+        this.mpLastWave = 0;
+        // Reset particle system for new game
+        this.mpParticleSystem.clear();
+        this.prevMpZombieKeys.clear();
+        this.mpZombieData.clear();
+        this.state = GameState.MultiplayerPlaying;
+      }
+
+      // Game over in multiplayer
+      if (state.status === 'gameover' && this.state === GameState.MultiplayerPlaying) {
+        this.state = GameState.GameOver;
+      }
+
+      // Wave change announcement
+      if (this.state === GameState.MultiplayerPlaying && state.wave > this.mpLastWave) {
+        this.mpLastWave = state.wave;
+        this.waveAnnouncement.show(state.wave);
+      }
+    };
+
+    this.networkManager.onStatusChange = (status) => {
+      if (status.connected) {
+        this.connectionMessage = 'Connected! Press ENTER to start...';
+      } else if (status.error) {
+        this.connectionMessage = `Connection failed: ${status.error}`;
+      } else {
+        this.connectionMessage = 'Disconnected';
+      }
+    };
 
     // Spawn system callbacks
     this.spawnSystem.onWaveStart = (wave: number) => {
@@ -113,12 +199,26 @@ export class Game {
   }
 
   private loop = (now: number): void => {
-    const dt = Math.min((now - this.lastTime) / 1000, 0.05);
-    this.lastTime = now;
+    try {
+      const dt = Math.min((now - this.lastTime) / 1000, 0.05);
+      this.lastTime = now;
 
-    this.input.update();
-    this.update(dt);
-    this.draw();
+      this.input.update();
+      this.update(dt);
+      this.draw();
+    } catch (e) {
+      console.error('Game loop error:', e);
+      // Display error on canvas so user can see it
+      this.ctx.fillStyle = '#000';
+      this.ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      this.ctx.fillStyle = '#f00';
+      this.ctx.font = '14px monospace';
+      this.ctx.textAlign = 'left';
+      this.ctx.fillText(`Error: ${e}`, 10, 20);
+      if (e instanceof Error && e.stack) {
+        this.ctx.fillText(e.stack.split('\n')[1], 10, 40);
+      }
+    }
 
     requestAnimationFrame(this.loop);
   };
@@ -128,10 +228,13 @@ export class Game {
 
     switch (this.state) {
       case GameState.Menu: this.updateMenu(); break;
+      case GameState.MultiplayerMenu: this.updateMultiplayerMenu(); break;
       case GameState.Playing: this.updatePlaying(dt); break;
       case GameState.Paused: this.updatePaused(); break;
       case GameState.MapSelect: this.updateMapSelect(); break;
       case GameState.GameOver: this.updateGameOver(); break;
+      case GameState.MultiplayerLobby: this.updateMultiplayerLobby(); break;
+      case GameState.MultiplayerPlaying: this.updateMultiplayerPlaying(dt); break;
     }
   }
 
@@ -142,10 +245,19 @@ export class Game {
 
     switch (this.state) {
       case GameState.Menu: this.mainMenu.draw(ctx); break;
+      case GameState.MultiplayerMenu: this.drawMultiplayerMenu(); break;
       case GameState.Playing: this.drawPlaying(); break;
       case GameState.Paused: this.drawPlaying(); this.drawPauseOverlay(); break;
       case GameState.MapSelect: this.mapSelect.draw(ctx); break;
-      case GameState.GameOver: this.drawPlaying(); this.gameOverScreen.draw(ctx, this.player); break;
+      case GameState.GameOver:
+        if (this.mpState) {
+          this.drawMultiplayerGameOver();
+        } else {
+          this.drawPlaying(); this.gameOverScreen.draw(ctx, this.player);
+        }
+        break;
+      case GameState.MultiplayerLobby: this.drawMultiplayerLobby(); break;
+      case GameState.MultiplayerPlaying: this.drawMultiplayerPlaying(); break;
     }
   }
 
@@ -156,6 +268,16 @@ export class Game {
     if (result === 'start') {
       this.mapSelect.reset();
       this.state = GameState.MapSelect;
+    } else if (result === 'multiplayer') {
+      // Reset room UI state
+      this.mpMenuMode = 'create';
+      this.mpPlayerName = '';
+      this.mpPlayerColor = PLAYER_COLORS[0];
+      this.mpRoomCode = '';
+      this.mpMenuCursor = 0;
+      this.mpActiveTextField = 'none';
+      this.mpSelectedColorIndex = 0;
+      this.state = GameState.MultiplayerMenu;
     }
   }
 
@@ -173,6 +295,9 @@ export class Game {
     if (this.input.isPressed('Escape') || this.input.isPressed('KeyP')) {
       this.state = GameState.Playing;
     }
+    if (this.input.isPressed('KeyQ')) {
+      this.state = GameState.Menu;
+    }
   }
 
   private drawPauseOverlay(): void {
@@ -186,14 +311,753 @@ export class Game {
     ctx.fillStyle = '#888';
     ctx.font = '16px monospace';
     ctx.fillText('Press ESC or P to resume', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 30);
+    ctx.fillText('Press Q to quit to menu', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 60);
   }
 
   // ============ Game Over ============
 
   private updateGameOver(): void {
-    const result = this.gameOverScreen.handleInput((key) => this.input.isPressed(key));
-    if (result === 'restart') { this.mapSelect.reset(); this.state = GameState.MapSelect; }
-    else if (result === 'menu') { this.state = GameState.Menu; }
+    // Multiplayer game over — button or keyboard to exit
+    if (this.mpState) {
+      // Check click on the button
+      const cx = CANVAS_WIDTH / 2;
+      const btnY = CANVAS_HEIGHT - 100;
+      if (this.input.justClicked) {
+        const mx = this.input.mousePos.x;
+        const my = this.input.mousePos.y;
+        if (mx >= cx - 140 && mx <= cx + 140 && my >= btnY && my <= btnY + 50) {
+          this.networkManager.dispose();
+          this.mpState = null;
+          this.mpLastWave = 0;
+          this.state = GameState.Menu;
+          return;
+        }
+      }
+      return;
+    }
+    const result = this.gameOverScreen.handleInput(
+      this.input.justClicked,
+      this.input.mousePos,
+    );
+    if (result === 'menu') { this.state = GameState.Menu; }
+  }
+
+  // ============ Multiplayer Room Menu ============
+
+  private connectMultiplayer(): void {
+    this.mpConnecting = true;
+    this.connectionMessage = 'Connecting...';
+
+    if (this.mpMenuMode === 'create') {
+      this.networkManager.createRoom({
+        playerName: this.mpPlayerName || 'Player',
+        playerColor: this.mpPlayerColor,
+      }).then(() => {
+        this.mpConnecting = false;
+        this.mySessionId = this.networkManager.sessionId;
+        this.state = GameState.MultiplayerLobby;
+      }).catch((err) => {
+        console.error('Failed to create room:', err);
+        this.connectionMessage = `Failed to create room: ${err.message}`;
+        this.mpConnecting = false;
+      });
+    } else {
+      this.networkManager.joinRoomById(this.mpRoomCode, {
+        playerName: this.mpPlayerName || 'Player',
+        playerColor: this.mpPlayerColor,
+      }).then(() => {
+        this.mpConnecting = false;
+        this.mySessionId = this.networkManager.sessionId;
+        this.state = GameState.MultiplayerLobby;
+      }).catch((err) => {
+        console.error('Failed to join room:', err);
+        this.connectionMessage = `Failed to join: ${err.message}`;
+        this.mpConnecting = false;
+      });
+    }
+  }
+
+  private updateMultiplayerMenu(): void {
+    const cx = CANVAS_WIDTH / 2;
+
+    if (this.input.isPressed('Escape')) {
+      this.input.stopTextCapture();
+      this.state = GameState.Menu;
+      return;
+    }
+
+    // Tab switching by clicking
+    const tabW = 140, tabH = 40, tabY = 130;
+    const createTabX = cx - tabW - 10;
+    const joinTabX = cx + 10;
+
+    // Update text buffers while in text mode
+    if (this.input.textMode) {
+      if (this.mpActiveTextField === 'name') {
+        this.mpPlayerName = this.input.textBuffer;
+      } else if (this.mpActiveTextField === 'code') {
+        this.mpRoomCode = this.input.textBuffer;
+      }
+    }
+
+    // Mouse click handling
+    if (this.input.justClicked) {
+      const mx = this.input.mousePos.x;
+      const my = this.input.mousePos.y;
+
+      // Tab clicks
+      if (my >= tabY && my <= tabY + tabH) {
+        if (mx >= createTabX && mx <= createTabX + tabW) {
+          this.mpMenuMode = 'create';
+          this.mpActiveTextField = 'none';
+          this.input.stopTextCapture();
+          return;
+        }
+        if (mx >= joinTabX && mx <= joinTabX + tabW) {
+          this.mpMenuMode = 'join';
+          this.mpActiveTextField = 'none';
+          this.input.stopTextCapture();
+          return;
+        }
+      }
+
+      // Name field click
+      if (mx >= cx - 120 && mx <= cx + 120 && my >= 210 && my <= 244) {
+        this.mpActiveTextField = 'name';
+        this.input.startTextCapture(this.mpPlayerName);
+        return;
+      }
+
+      // Code field click (join mode only)
+      if (this.mpMenuMode === 'join' && mx >= cx - 120 && mx <= cx + 120 && my >= 260 && my <= 294) {
+        this.mpActiveTextField = 'code';
+        this.input.startTextCapture(this.mpRoomCode);
+        return;
+      }
+
+      // Color swatch clicks
+      const swatchY = this.mpMenuMode === 'join' ? 340 : 290;
+      const swatchStartX = cx - ((PLAYER_COLORS.length * 36) / 2);
+      for (let i = 0; i < PLAYER_COLORS.length; i++) {
+        const sx = swatchStartX + i * 36;
+        if (mx >= sx && mx <= sx + 30 && my >= swatchY && my <= swatchY + 30) {
+          this.mpSelectedColorIndex = i;
+          this.mpPlayerColor = PLAYER_COLORS[i];
+          return;
+        }
+      }
+
+      // Button click
+      const btnY = this.mpMenuMode === 'join' ? 430 : 370;
+      if (mx >= cx - 130 && mx <= cx + 130 && my >= btnY && my <= btnY + 50) {
+        this.input.stopTextCapture();
+        this.connectMultiplayer();
+        return;
+      }
+    }
+
+    // ENTER also triggers the button
+    if (this.input.isPressed('Enter')) {
+      if (this.mpMenuMode === 'join' && !this.mpRoomCode.trim()) {
+        this.connectionMessage = 'Enter a room code first';
+        return;
+      }
+      if (this.mpMenuMode === 'create' || this.mpRoomCode.trim()) {
+        this.input.stopTextCapture();
+        this.connectMultiplayer();
+      }
+    }
+  }
+
+  private drawMultiplayerMenu(): void {
+    const { ctx } = this;
+    const cx = CANVAS_WIDTH / 2;
+    const tabW = 140, tabH = 40;
+
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Title
+    ctx.fillStyle = COLORS.uiAccent;
+    ctx.font = 'bold 28px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('MULTIPLAYER', cx, 80);
+
+    // Tabs
+    const tabY = 130;
+    for (const mode of ['create', 'join'] as const) {
+      const isActive = this.mpMenuMode === mode;
+      const x = mode === 'create' ? cx - tabW - 10 : cx + 10;
+      ctx.fillStyle = isActive ? COLORS.uiAccent : '#333';
+      ctx.fillRect(x, tabY, tabW, tabH);
+      ctx.strokeStyle = COLORS.uiBorder;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, tabY, tabW, tabH);
+      ctx.fillStyle = isActive ? '#000' : '#888';
+      ctx.font = 'bold 18px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(mode === 'create' ? 'CREATE' : 'JOIN', x + tabW / 2, tabY + 27);
+    }
+
+    // Name field
+    const isNameActive = this.mpActiveTextField === 'name';
+    ctx.fillStyle = '#888';
+    ctx.font = '14px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText('Name:', cx - 130, 228);
+    ctx.fillStyle = isNameActive ? '#222' : '#1a1a1a';
+    ctx.fillRect(cx - 120, 210, 240, 34);
+    ctx.strokeStyle = isNameActive ? COLORS.uiAccent : '#555';
+    ctx.lineWidth = isNameActive ? 2 : 1;
+    ctx.strokeRect(cx - 120, 210, 240, 34);
+    ctx.fillStyle = '#fff';
+    ctx.font = '16px monospace';
+    ctx.textAlign = 'left';
+    const nameText = this.mpPlayerName || (isNameActive ? '' : 'Player');
+    ctx.fillText(nameText + (isNameActive && Math.floor(performance.now() / 500) % 2 === 0 ? '|' : ''), cx - 112, 233);
+
+    // Code field (join mode only)
+    if (this.mpMenuMode === 'join') {
+      const isCodeActive = this.mpActiveTextField === 'code';
+      ctx.fillStyle = '#888';
+      ctx.font = '14px monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText('Code:', cx - 130, 278);
+      ctx.fillStyle = isCodeActive ? '#222' : '#1a1a1a';
+      ctx.fillRect(cx - 120, 260, 240, 34);
+      ctx.strokeStyle = isCodeActive ? COLORS.uiAccent : '#555';
+      ctx.lineWidth = isCodeActive ? 2 : 1;
+      ctx.strokeRect(cx - 120, 260, 240, 34);
+      ctx.fillStyle = '#fff';
+      ctx.font = '16px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(this.mpRoomCode + (isCodeActive && Math.floor(performance.now() / 500) % 2 === 0 ? '|' : ''), cx - 112, 283);
+    }
+
+    // Color swatches
+    const swatchY = this.mpMenuMode === 'join' ? 340 : 290;
+    const swatchStartX = cx - ((PLAYER_COLORS.length * 36) / 2);
+    ctx.fillStyle = '#888';
+    ctx.font = '14px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('Color:', cx - 130, swatchY + 20);
+    for (let i = 0; i < PLAYER_COLORS.length; i++) {
+      const sx = swatchStartX + i * 36;
+      ctx.fillStyle = PLAYER_COLORS[i];
+      ctx.beginPath();
+      ctx.arc(sx + 15, swatchY + 15, 14, 0, Math.PI * 2);
+      ctx.fill();
+      if (i === this.mpSelectedColorIndex) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+    }
+
+    // Button
+    const btnY = this.mpMenuMode === 'join' ? 430 : 370;
+    const btnLabel = this.mpMenuMode === 'create' ? 'CREATE ROOM' : 'JOIN ROOM';
+    const canProceed = this.mpMenuMode === 'create' || this.mpRoomCode.trim().length > 0;
+    ctx.fillStyle = canProceed ? '#4caf50' : '#333';
+    ctx.fillRect(cx - 130, btnY, 260, 50);
+    ctx.fillStyle = canProceed ? '#fff' : '#666';
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(btnLabel, cx, btnY + 32);
+
+    // Connection error
+    if (this.connectionMessage && this.connectionMessage.startsWith('Failed')) {
+      ctx.fillStyle = '#ef5350';
+      ctx.font = '12px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(this.connectionMessage, cx, btnY + 80);
+    }
+
+    if (this.mpConnecting) {
+      ctx.fillStyle = '#888';
+      ctx.font = '16px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('Connecting...', cx, btnY + 80);
+    }
+
+    ctx.fillStyle = '#555';
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('Click fields to type  |  ENTER to confirm  |  ESC Back', cx, CANVAS_HEIGHT - 60);
+  }
+
+  // ============ Multiplayer Lobby ============
+
+  private updateMultiplayerLobby(): void {
+    if (this.input.isPressed('Escape')) {
+      this.networkManager.dispose();
+      this.mpConnecting = false;
+      this.state = GameState.Menu;
+      return;
+    }
+
+    // Click or ENTER on the START button
+    if (this.mpState && this.mpState.players.size > 0) {
+      const cx = CANVAS_WIDTH / 2;
+      const btnY = CANVAS_HEIGHT - 200;
+
+      // Mouse click on start button
+      if (this.input.justClicked) {
+        const mx = this.input.mousePos.x;
+        const my = this.input.mousePos.y;
+        if (mx >= cx - 130 && mx <= cx + 130 && my >= btnY && my <= btnY + 50) {
+          this.networkManager.sendReady();
+          this.networkManager.getRoom()?.send('startGame', {});
+          this.connectionMessage = 'Starting game...';
+        }
+      }
+
+      // ENTER also triggers start
+      if (this.input.isPressed('Enter') && this.mpState.status !== 'playing') {
+        this.networkManager.sendReady();
+        this.networkManager.getRoom()?.send('startGame', {});
+        this.connectionMessage = 'Starting game...';
+      }
+    }
+  }
+
+  private drawMultiplayerLobby(): void {
+    const { ctx } = this;
+    const cx = CANVAS_WIDTH / 2;
+
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Room code display
+    const roomId = this.networkManager.connectionStatus.roomId || '---';
+    ctx.fillStyle = COLORS.uiAccent;
+    ctx.font = 'bold 14px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('ROOM CODE', cx, 100);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 52px monospace';
+    ctx.fillText(roomId, cx, 165);
+    ctx.fillStyle = '#666';
+    ctx.font = '12px monospace';
+    ctx.fillText('Share this code with friends to join', cx, 195);
+
+    // Divider
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 200, 215);
+    ctx.lineTo(cx + 200, 215);
+    ctx.stroke();
+
+    // Connected players
+    ctx.fillStyle = '#888';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText('Connected Players', cx, 260);
+
+    if (this.mpState) {
+      const players = Array.from(this.mpState.players.entries());
+      const startY = 290;
+      for (let i = 0; i < players.length; i++) {
+        const [sid, ps] = players[i];
+        const isLocal = sid === this.mySessionId;
+        const y = startY + i * 40;
+
+        // Color circle
+        ctx.fillStyle = ps.color || '#888';
+        ctx.beginPath();
+        ctx.arc(cx - 100, y - 9, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Player name
+        ctx.fillStyle = isLocal ? COLORS.uiAccent : '#ccc';
+        ctx.font = '18px monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(`${ps.name}${isLocal ? ' (you)' : ''}`, cx - 78, y + 3);
+      }
+    }
+
+    // START GAME button
+    if (this.mpState && this.mpState.players.size > 0) {
+      const btnY = CANVAS_HEIGHT - 200;
+      const isPlaying = this.mpState.status === 'playing';
+
+      if (isPlaying) {
+        ctx.fillStyle = '#4caf50';
+        ctx.font = 'bold 22px monospace';
+        ctx.fillText('Game starting...', cx, btnY + 32);
+      } else {
+        // Green start button
+        ctx.fillStyle = '#4caf50';
+        ctx.fillRect(cx - 130, btnY, 260, 50);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 20px monospace';
+        ctx.fillText('START GAME', cx, btnY + 33);
+      }
+    }
+
+    ctx.fillStyle = '#555';
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('ESC: Leave room', cx, CANVAS_HEIGHT - 60);
+  }
+
+  private updateMultiplayerPlaying(dt: number): void {
+    if (!this.mpState) return;
+
+    // Press Escape to disconnect and return to menu
+    if (this.input.isPressed('Escape')) {
+      this.networkManager.dispose();
+      this.state = GameState.Menu;
+      return;
+    }
+
+    // Zoom via scroll
+    const wheel = this.input.consumeWheelDelta();
+    if (wheel !== 0) this.camera.handleScroll(wheel);
+
+    // Find local player in state
+    const localPlayer = this.mpState.players.get(this.mySessionId);
+    if (localPlayer && localPlayer.alive) {
+      // Throttle input sending to match server rate
+      this.mpInputTimer -= dt;
+      if (this.mpInputTimer <= 0) {
+        this.mpInputTimer = this.MP_INPUT_INTERVAL;
+
+        // Gather and send input
+        const input = this.inputCollector.collect(
+          this.input, this.camera,
+          { x: localPlayer.x, y: localPlayer.y },
+        );
+        this.networkManager.sendInput(input);
+
+        // Client-side prediction: apply movement locally for responsive feel
+        localPlayer.x += input.moveX * PLAYER_SPEED * dt;
+        localPlayer.y += input.moveY * PLAYER_SPEED * dt;
+        if (input.aimAngle !== undefined) {
+          localPlayer.angle = input.aimAngle;
+        }
+        // Apply wall collision to predicted position so we don't rubberband
+        const predEntity = { pos: { x: localPlayer.x, y: localPlayer.y }, size: PLAYER_SIZE };
+        CollisionSystem.resolveWallCollision(predEntity as any, this.walls);
+        localPlayer.x = predEntity.pos.x;
+        localPlayer.y = predEntity.pos.y;
+
+        // Player vs player repulsion — push local player away from others
+        for (const [sid, ps] of this.mpState.players) {
+          if (sid === this.mySessionId || !ps.alive) continue;
+          const dx = localPlayer.x - ps.x;
+          const dy = localPlayer.y - ps.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const minDist = PLAYER_SIZE * 2;
+          if (dist < minDist && dist > 0) {
+            const overlap = (minDist - dist) / 2;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            localPlayer.x += nx * overlap;
+            localPlayer.y += ny * overlap;
+          }
+        }
+      }
+
+      // Camera follows local player
+      this.camera.follow({ x: localPlayer.x, y: localPlayer.y }, dt);
+
+      // === Particle effects ===
+      // Trail particles when moving
+      const moveDir = this.input.getMovementDir();
+      if (moveDir.x !== 0 || moveDir.y !== 0) {
+        const isSprinting = this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
+        this.mpParticleSystem.emit(
+          localPlayer.x - moveDir.x * PLAYER_SIZE * 1.5,
+          localPlayer.y - moveDir.y * PLAYER_SIZE * 1.5,
+          isSprinting ? 4 : 1,
+          {
+            color: isSprinting ? '#80deea' : '#4fc3f7',
+            speed: isSprinting ? 25 : 10,
+            size: isSprinting ? 4 : 2,
+            lifetime: isSprinting ? 0.5 : 0.3,
+            spread: isSprinting ? 0.5 : 0.3,
+          },
+        );
+      }
+      // Muzzle flash on shoot
+      if (this.input.justClicked) {
+        this.mpParticleSystem.muzzleFlash(
+          localPlayer.x + Math.cos(localPlayer.angle) * PLAYER_SIZE * 1.5,
+          localPlayer.y + Math.sin(localPlayer.angle) * PLAYER_SIZE * 1.5,
+          localPlayer.angle,
+        );
+      }
+    } else {
+      // Dead or spectator: follow first alive player
+      let foundAlive = false;
+      for (const [, ps] of this.mpState.players) {
+        if (ps.alive) {
+          this.camera.follow({ x: ps.x, y: ps.y }, dt);
+          foundAlive = true;
+          break;
+        }
+      }
+      if (!foundAlive) {
+        // Everyone dead — camera stays put
+      }
+    }
+
+    // === Zombie death detection for blood particles ===
+    const currentZombieKeys = new Set(this.mpState.zombies.keys());
+    // Keys that were in previous frame but not in current = died this frame
+    for (const key of this.prevMpZombieKeys) {
+      if (!currentZombieKeys.has(key)) {
+        const data = this.mpZombieData.get(key);
+        if (data) {
+          this.mpParticleSystem.bloodSplat(data.x, data.y, 1.5);
+          this.mpParticleSystem.bloodDecal(data.x, data.y, 1.5);
+          this.mpParticleSystem.deathExplosion(data.x, data.y, data.color);
+        }
+      }
+    }
+    // Store current zombie data for next frame's death detection
+    this.mpZombieData.clear();
+    for (const [key, zs] of this.mpState.zombies) {
+      this.mpZombieData.set(key, { x: zs.x, y: zs.y, color: zs.color });
+    }
+    this.prevMpZombieKeys = currentZombieKeys;
+
+    // Update coin bob phases
+    for (const key of this.mpState.coins.keys()) {
+      const phase = this.coinBobPhases.get(key) || Math.random() * Math.PI * 2;
+      this.coinBobPhases.set(key, phase + dt * 4);
+    }
+    // Clean up stale coin phases
+    for (const key of this.coinBobPhases.keys()) {
+      if (!this.mpState.coins.has(key)) {
+        this.coinBobPhases.delete(key);
+      }
+    }
+
+    // Wave announcement timer
+    this.waveAnnouncement.update(dt);
+
+    // Shop (multiplayer) — only when alive
+    // localPlayer from line 715 is already in scope
+    const shopWasActive = this.shop.active;
+    if (localPlayer && localPlayer.alive) {
+      // Handle shop input first (it may close itself via Esc/B)
+      if (this.shop.active) {
+        const adaptedShopPlayer = this.adaptPlayerForShop(localPlayer);
+        const result = this.shop.handleInput((key) => this.input.isPressed(key), adaptedShopPlayer as any);
+        if (result.closed) this.shop.active = false;
+      }
+      // Then check for open — guarded so the same KeyB press can't close + reopen
+      if (!this.shop.active && this.input.isPressed('KeyB') && !shopWasActive) {
+        this.shop.active = true;
+        this.shop.selectedIndex = 0;
+        this.shop.onPurchaseItem = (itemId: string) => {
+          this.networkManager.getRoom()?.send('shopPurchase', itemId);
+        };
+      }
+    } else if (this.shop.active) {
+      // Close shop when dead/spectating
+      this.shop.active = false;
+    }
+
+    // Update particle system
+    this.mpParticleSystem.update(dt);
+  }
+
+  private drawMultiplayerPlaying(): void {
+    if (!this.mpState) return;
+    const { ctx } = this;
+
+    ctx.save();
+    ctx.translate(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
+    ctx.scale(this.camera.zoom, this.camera.zoom);
+    ctx.translate(-this.camera.pos.x, -this.camera.pos.y);
+
+    // Draw map (uses this.currentMap set during state sync)
+    this.drawMap();
+
+    // Draw projectiles
+    for (const [key, ps] of this.mpState.projectiles) {
+      this.multiplayerRenderer.drawProjectile(ctx, ps);
+    }
+
+    // Draw zombies
+    for (const [key, zs] of this.mpState.zombies) {
+      this.multiplayerRenderer.drawZombie(ctx, zs);
+    }
+
+    // Draw coins
+    for (const [key, cs] of this.mpState.coins) {
+      const phase = this.coinBobPhases.get(key) || 0;
+      this.multiplayerRenderer.drawCoin(ctx, cs, phase);
+    }
+
+    // Draw particles
+    this.mpParticleSystem.draw(ctx);
+
+    // Draw all players (skip dead ones)
+    for (const [sessionId, ps] of this.mpState.players) {
+      if (!ps.alive) continue;
+      const isLocal = sessionId === this.mySessionId;
+      this.multiplayerRenderer.drawPlayer(ctx, ps, isLocal);
+    }
+
+    ctx.restore();
+
+    // Wave announcement (renders above game but below HUD)
+    this.waveAnnouncement.draw(ctx);
+
+    // HUD — find local player for stats
+    const localPlayer = this.mpState.players.get(this.mySessionId);
+    if (localPlayer && localPlayer.alive) {
+      this.hud.draw(ctx, this.adaptPlayerState(localPlayer), this.waveAnnouncement.isActive());
+    } else {
+      // Dead or spectating overlay
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.font = 'bold 28px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(localPlayer && !localPlayer.alive ? 'YOU DIED' : 'SPECTATING', CANVAS_WIDTH / 2, 50);
+
+      // Show alive players count
+      let aliveCount = 0;
+      for (const [, ps] of this.mpState.players) { if (ps.alive) aliveCount++; }
+      ctx.fillStyle = '#888';
+      ctx.font = '16px monospace';
+      ctx.fillText(`Alive: ${aliveCount}`, CANVAS_WIDTH / 2, 80);
+
+      // If dead, show stats of dead player
+      if (localPlayer) {
+        ctx.fillStyle = '#ffd54f';
+        ctx.font = '14px monospace';
+        ctx.fillText(`Kills: ${localPlayer.kills}  Money: $${localPlayer.money}  Wave: ${localPlayer.wave}`, CANVAS_WIDTH / 2, 110);
+      }
+    }
+
+    // Shop overlay (multiplayer)
+    if (this.shop.active && localPlayer) {
+      const shopPlayer = this.adaptPlayerForShop(localPlayer);
+      this.shop.draw(ctx, shopPlayer as any, (cost: number) => shopPlayer.money >= cost);
+    }
+  }
+
+  /** Draw the multiplayer game-over leaderboard */
+  private drawMultiplayerGameOver(): void {
+    if (!this.mpState) return;
+    const { ctx } = this;
+
+    // Dark overlay
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Title
+    ctx.fillStyle = '#c62828';
+    ctx.font = 'bold 48px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', CANVAS_WIDTH / 2, 80);
+
+    // Wave reached
+    ctx.fillStyle = '#888';
+    ctx.font = '20px monospace';
+    ctx.fillText(`Wave Reached: ${this.mpState.wave}`, CANVAS_WIDTH / 2, 125);
+
+    // Leaderboard header
+    ctx.fillStyle = '#ffd54f';
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('Player', 160, 180);
+    ctx.textAlign = 'right';
+    ctx.fillText('Kills', CANVAS_WIDTH - 380, 180);
+    ctx.fillText('Wave', CANVAS_WIDTH - 240, 180);
+    ctx.fillText('Money', CANVAS_WIDTH - 120, 180);
+
+    // Leaderboard rows — sort players by kills descending
+    const players = Array.from(this.mpState.players.entries())
+      .map(([id, ps]) => ({ id, name: ps.name, kills: ps.kills, wave: ps.wave, money: ps.money }))
+      .sort((a, b) => b.kills - a.kills || b.money - a.money);
+
+    ctx.font = '16px monospace';
+    const startY = 220;
+    const spacing = 32;
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      const isLocal = p.id === this.mySessionId;
+      ctx.fillStyle = isLocal ? '#4fc3f7' : '#ccc';
+      ctx.textAlign = 'left';
+      ctx.fillText(`#${i + 1} ${p.name}${isLocal ? ' (you)' : ''}`, 160, startY + i * spacing);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${p.kills}`, CANVAS_WIDTH - 380, startY + i * spacing);
+      ctx.fillText(`${p.wave}`, CANVAS_WIDTH - 240, startY + i * spacing);
+      ctx.fillText(`$${p.money}`, CANVAS_WIDTH - 120, startY + i * spacing);
+    }
+
+    // RETURN TO MENU button
+    const cx = CANVAS_WIDTH / 2;
+    const btnY = CANVAS_HEIGHT - 100;
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(cx - 140, btnY, 280, 50);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('BACK TO MENU', cx, btnY + 33);
+  }
+
+  /** Wrap a PlayerSchema into a partial Player-like object for the HUD */
+  private adaptPlayerState(ps: import('@zombie-survivor/shared').PlayerSchema): any {
+    const weaponObj = {
+      currentAmmo: ps.weaponAmmo,
+      maxAmmo: ps.weaponMaxAmmo,
+      isReloading: ps.weaponReloading,
+      reloadTimer: ps.weaponReloadTimer,
+      config: { name: ps.weaponName || 'Pistol', magazineSize: ps.weaponMaxAmmo || 15, reloadTime: ps.weaponReloadDuration || 1, ammo: 0 },
+    };
+    // Build weapons array matching HUD's slot display expectations
+    const weapons: any[] = [weaponObj];
+    if (ps.weaponCount > 1) {
+      weapons.push({ ...weaponObj, config: { ...weaponObj.config, name: 'Secondary' } });
+    }
+    return {
+      health: ps.health,
+      maxHealth: ps.maxHealth,
+      shield: ps.shield,
+      maxShield: ps.maxShield,
+      money: ps.money,
+      kills: ps.kills,
+      wave: ps.wave,
+      alive: ps.alive,
+      sprintTimer: ps.sprintTimer,
+      sprintDuration: 1.5,
+      weapons,
+      currentWeaponIndex: ps.weaponIndex,
+      currentWeapon: weaponObj,
+      isSprinting: false,
+      speed: 200,
+    };
+  }
+
+  /** Wrap a PlayerSchema into a Player-like object for the Shop */
+  private adaptPlayerForShop(ps: import('@zombie-survivor/shared').PlayerSchema): any {
+    // Determine weapon IDs the player owns: we know pistol (always owned)
+    // and the current weapon (ps.weaponName). weaponCount tells us quantity
+    // but not IDs, so for secondary weapons we just track the current one.
+    const ownedIds = new Set<string>(['pistol']);
+    if (ps.weaponName) {
+      // Map display name to weapon ID via a reverse lookup
+      const NAME_TO_ID: Record<string, string> = { 'Pistol': 'pistol', 'Shotgun': 'shotgun', 'SMG': 'smg', 'Rifle': 'rifle' };
+      const id = NAME_TO_ID[ps.weaponName];
+      if (id) ownedIds.add(id);
+    }
+    return {
+      money: ps.money,
+      weapons: Array.from(ownedIds).map(id => ({ config: { id } })),
+    };
+  }
+
+  /** Find a MapConfig matching the server state dimensions */
+  private findMapForState(state: GameRoomState): MapConfig | undefined {
+    return MAPS.find(m => m.width === state.mapWidth && m.height === state.mapHeight);
   }
 
   // ============ Playing ============
@@ -208,8 +1072,8 @@ export class Game {
       if (result.closed) this.shop.active = false;
     }
 
-    // Open shop
-    if (!this.shop.active && this.input.isPressed('KeyB')) {
+    // Open shop — guarded so the same KeyB press can't close + reopen
+    if (!this.shop.active && this.input.isPressed('KeyB') && !shopWasActive) {
       this.shop.active = true;
       this.shop.selectedIndex = 0;
       this.shop.buildItems();
@@ -283,11 +1147,21 @@ export class Game {
       }
     }
 
+    // Wall collisions — run BEFORE zombie update so both entities are outside walls at attack time
+    CollisionSystem.resolveWallCollision(this.player, this.walls);
+    for (const z of this.zombies) {
+      if (z.alive) CollisionSystem.resolveWallCollision(z, this.walls);
+    }
+
     // Update zombies
     for (const z of this.zombies) {
       if (z.alive) {
         const damageEvents = z.updateServer(dt, this.player.pos, this.player.size, this.walls);
         for (const event of damageEvents) {
+          // Extra LoS safety: don't apply damage if a wall is between zombie and player
+          if (!CollisionSystem.hasLineOfSight(z.pos.x, z.pos.y, this.player.pos.x, this.player.pos.y, this.walls, false, false)) {
+            continue;
+          }
           if (this.player.invincibleTimer <= 0) {
             this.player.takeDamage(event.damage);
             if (this.player.alive) {
@@ -317,7 +1191,7 @@ export class Game {
     }
 
     // Projectile vs wall
-    const hitWalls = CollisionSystem.processProjectileWallCollision(this.projectiles, this.walls);
+    const hitWalls = CollisionSystem.processProjectileWallCollision(this.projectiles, this.walls, dt);
     for (const w of hitWalls) {
       const key = `${Math.floor(w.x / TILE_SIZE)},${Math.floor(w.y / TILE_SIZE)}`;
       this.wallHits.set(key, (this.wallHits.get(key) || 0) + 1);
@@ -332,12 +1206,6 @@ export class Game {
       this.particleSystem.bloodDecal(z.pos.x, z.pos.y, 1.5);
       this.particleSystem.deathExplosion(z.pos.x, z.pos.y, z.config.color);
       this.camera.shake(2, 0.1);
-    }
-
-    // Wall collisions
-    CollisionSystem.resolveWallCollision(this.player, this.walls);
-    for (const z of this.zombies) {
-      if (z.alive) CollisionSystem.resolveWallCollision(z, this.walls);
     }
 
     // Zombie vs zombie

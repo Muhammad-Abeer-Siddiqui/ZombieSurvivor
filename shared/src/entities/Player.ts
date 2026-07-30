@@ -66,7 +66,7 @@ export class Player extends Entity {
   /** Update player from an input packet (used by server and client-side prediction) */
   updateFromInput(dt: number, input: PlayerInput): void {
     this.updateHitFlash(dt);
-    this.updateSprint(dt, input.sprinting);
+    this.updateSprint(dt, input.sprinting, input.moveX, input.moveY);
     this.applyMovement(dt, input.moveX, input.moveY);
     this.angle = input.aimAngle;
     this.updateInvincibility(dt);
@@ -92,8 +92,9 @@ export class Player extends Entity {
     return projectiles;
   }
 
-  private updateSprint(dt: number, sprinting: boolean): void {
-    if (sprinting && this.sprintTimer > 0) {
+  private updateSprint(dt: number, sprinting: boolean, moveX: number, moveY: number): void {
+    const isMoving = moveX !== 0 || moveY !== 0;
+    if (sprinting && this.sprintTimer > 0 && isMoving) {
       this.isSprinting = true;
       this.sprintTimer -= dt * this.sprintDrainRate;
       if (this.sprintTimer <= 0) {

@@ -50,6 +50,11 @@ export class Particle extends Entity {
     this.alpha = Math.max(0, this.lifetime / this.maxLifetime);
   }
 
+  /** Required by ParticleSystem — draws this particle */
+  draw(ctx: CanvasRenderingContext2D): void {
+    this.drawShape(ctx);
+  }
+
   protected drawShape(ctx: CanvasRenderingContext2D): void {
     ctx.globalAlpha = this.alpha;
     ctx.fillStyle = this.color;

@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@colyseus/schema": "^2.0.37",
     "@zombie-survivor/shared": "*",
     "colyseus.js": "^0.15.0"
   },

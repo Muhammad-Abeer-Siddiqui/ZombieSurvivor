@@ -1,6 +1,6 @@
 import { Schema, MapSchema, type } from '@colyseus/schema';
 
-export class PlayerState extends Schema {
+export class PlayerSchema extends Schema {
   @type('number') x: number = 0;
   @type('number') y: number = 0;
   @type('number') angle: number = 0;
@@ -12,12 +12,21 @@ export class PlayerState extends Schema {
   @type('number') kills: number = 0;
   @type('number') wave: number = 1;
   @type('string') name: string = 'Player';
+  @type('string') color: string = '#e53935';
   @type('boolean') alive: boolean = true;
   @type('number') sprintTimer: number = 1.5;
   @type('number') scale: number = 1;
+  @type('boolean') weaponReloading: boolean = false;
+  @type('number') weaponReloadTimer: number = 0;
+  @type('number') weaponReloadDuration: number = 0;
+  @type('string') weaponName: string = 'Pistol';
+  @type('number') weaponAmmo: number = 0;
+  @type('number') weaponMaxAmmo: number = 0;
+  @type('number') weaponCount: number = 1;
+  @type('number') weaponIndex: number = 0;
 }
 
-export class ZombieState extends Schema {
+export class ZombieSchema extends Schema {
   @type('number') x: number = 0;
   @type('number') y: number = 0;
   @type('number') angle: number = 0;
@@ -33,14 +42,14 @@ export class ZombieState extends Schema {
   @type('number') spawnDuration: number = 0.5;
 }
 
-export class CoinState extends Schema {
+export class CoinSchema extends Schema {
   @type('number') x: number = 0;
   @type('number') y: number = 0;
   @type('number') value: number = 10;
   @type('boolean') alive: boolean = true;
 }
 
-export class ProjectileState extends Schema {
+export class ProjectileSchema extends Schema {
   @type('number') x: number = 0;
   @type('number') y: number = 0;
   @type('number') velX: number = 0;
@@ -52,13 +61,15 @@ export class ProjectileState extends Schema {
 }
 
 export class GameRoomState extends Schema {
-  @type({ map: PlayerState }) players = new MapSchema<PlayerState>();
-  @type({ map: ZombieState }) zombies = new MapSchema<ZombieState>();
-  @type({ map: CoinState }) coins = new MapSchema<CoinState>();
-  @type({ map: ProjectileState }) projectiles = new MapSchema<ProjectileState>();
+  @type({ map: PlayerSchema }) players = new MapSchema<PlayerSchema>();
+  @type({ map: ZombieSchema }) zombies = new MapSchema<ZombieSchema>();
+  @type({ map: CoinSchema }) coins = new MapSchema<CoinSchema>();
+  @type({ map: ProjectileSchema }) projectiles = new MapSchema<ProjectileSchema>();
   @type('number') wave: number = 1;
   @type('number') waveTimer: number = 10;
   @type('number') mapWidth: number = 50;
   @type('number') mapHeight: number = 50;
   @type('string') status: string = 'waiting';
+  @type('number') mapIndex: number = 0;
+  @type('number') mapSeed: number = 0; // seeded RNG seed for deterministic map tiles
 }

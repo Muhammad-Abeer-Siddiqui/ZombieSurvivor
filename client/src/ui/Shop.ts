@@ -29,6 +29,9 @@ export class Shop {
   selectedIndex: number = 0;
   active: boolean = false;
 
+  /** When set, overrides direct item.action for multiplayer purchase flow */
+  onPurchaseItem: ((itemId: string) => void) | null = null;
+
   constructor() {
     this.buildItems();
   }
@@ -249,12 +252,18 @@ export class Shop {
 
     if (isPressed('Enter') || isPressed('Space')) {
       const item = this.items[this.selectedIndex];
+      // Multiplayer: send purchase request to server
+      if (this.onPurchaseItem) {
+        this.onPurchaseItem(item.id);
+        return { purchased: true, closed: false };
+      }
+      // Singleplayer: purchase directly
       if (item.action(player)) {
         return { purchased: true, closed: false };
       }
     }
 
-    if (isPressed('Escape')) {
+    if (isPressed('Escape') || isPressed('KeyB')) {
       this.active = false;
       return { purchased: false, closed: true };
     }

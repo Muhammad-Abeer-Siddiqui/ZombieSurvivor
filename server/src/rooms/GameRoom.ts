@@ -1,12 +1,21 @@
-import { Room, Client } from 'colyseus';
-import { GameRoomState, PlayerState, ZombieState, CoinState, ProjectileState } from './GameRoomState';
+import colyseus from 'colyseus';
+import type { Client } from '@colyseus/core';
+
+const { Room } = colyseus;
 import {
+  GameRoomState, PlayerSchema, ZombieSchema, CoinSchema, ProjectileSchema,
   Player, PlayerInput,
   Zombie, Projectile, CoinPickup,
   CollisionSystem, AABB,
   SpawnSystem, DifficultySystem,
-  MAPS, MapConfig,
+  MAPS, MapConfig, regenerateTiles,
   TILE_SIZE, WAVE_DURATION,
+  WEAPONS,
+  SPEED_BOOST_COST, SPEED_BOOST_AMOUNT,
+  DAMAGE_BOOST_COST, DAMAGE_BOOST_AMOUNT,
+  MAX_HEALTH_BOOST_COST, MAX_HEALTH_BOOST_AMOUNT,
+  HEALTH_REGEN_COST, HEALTH_REGEN_AMOUNT,
+  SHIELD_COST, SHIELD_AMOUNT,
   vec2, Vec2,
 } from '@zombie-survivor/shared';
 
@@ -39,9 +48,28 @@ export class GameRoom extends Room<GameRoomState> {
   private nextCoinId = 0;
   private nextProjectileId = 0;
 
+  // Shop items (server-side purchase validation)
+  private shopItems: { id: string; cost: number; type: 'weapon' | 'upgrade' }[] = [];
+
+  private buildShopItems(): void {
+    const items: { id: string; cost: number; type: 'weapon' | 'upgrade' }[] = [];
+    for (const [id, config] of Object.entries(WEAPONS)) {
+      if (config.cost > 0) {
+        items.push({ id, cost: config.cost, type: 'weapon' });
+      }
+    }
+    items.push({ id: 'speed_boost', cost: SPEED_BOOST_COST, type: 'upgrade' });
+    items.push({ id: 'damage_boost', cost: DAMAGE_BOOST_COST, type: 'upgrade' });
+    items.push({ id: 'max_health', cost: MAX_HEALTH_BOOST_COST, type: 'upgrade' });
+    items.push({ id: 'health_regen', cost: HEALTH_REGEN_COST, type: 'upgrade' });
+    items.push({ id: 'shield', cost: SHIELD_COST, type: 'upgrade' });
+    this.shopItems = items;
+  }
+
   onCreate(_options: any): void {
     this.setState(new GameRoomState());
     this.state.status = 'waiting';
+    this.buildShopItems();
 
     // ---- Message handlers ----
 
@@ -71,29 +99,67 @@ export class GameRoom extends Room<GameRoomState> {
       this.startGame();
     });
 
-    // Game loop at 20Hz
-    this.setSimulationInterval((dt) => this.gameLoop(dt), 1000 / 20);
+    // Shop purchase handler
+    this.onMessage('shopPurchase', (client: Client, itemId: string) => {
+      const player = this.serverPlayers.get(client.sessionId);
+      if (!player || !player.alive) return;
+
+      const item = this.shopItems.find(i => i.id === itemId);
+      if (!item) return;
+
+      if (player.money < item.cost) return;
+
+      if (item.type === 'weapon') {
+        if (!player.addWeapon(itemId as any)) return;
+      } else {
+        switch (itemId) {
+          case 'speed_boost': player.speedBonus += SPEED_BOOST_AMOUNT; break;
+          case 'damage_boost': player.damageBonus += DAMAGE_BOOST_AMOUNT; break;
+          case 'max_health':
+            player.maxHealth += MAX_HEALTH_BOOST_AMOUNT;
+            player.health = player.maxHealth;
+            break;
+          case 'health_regen': player.healthRegen += HEALTH_REGEN_AMOUNT; break;
+          case 'shield':
+            player.shield += SHIELD_AMOUNT;
+            player.maxShield += SHIELD_AMOUNT;
+            break;
+          default: return;
+        }
+      }
+      player.money -= item.cost;
+      // Changes propagate via next syncState
+      console.log(`[Shop] ${client.sessionId} purchased ${itemId} for $${item.cost}`);
+    });
+
+    // Game loop at 30Hz
+    this.setSimulationInterval((dt) => this.gameLoop(dt), 1000 / 30);
 
     console.log('[GameRoom] Created');
   }
 
-  onJoin(client: Client, options?: { name?: string }): void {
+  onJoin(client: Client, options?: { playerName?: string; playerColor?: string }): void {
     console.log(`[GameRoom] ${client.sessionId} joined`);
 
     this.inputQueues.set(client.sessionId, []);
 
-    if (this.state.status === 'playing') return; // Spectator mode
-
-    // Place player near center with slight offset
-    const spawnX = 25 * TILE_SIZE + (Math.random() - 0.5) * 64;
-    const spawnY = 25 * TILE_SIZE + (Math.random() - 0.5) * 64;
+    // Place player near center (or map center if game already started)
+    let spawnX: number, spawnY: number;
+    if (this.mapConfig) {
+      spawnX = (this.mapConfig.width / 2) * TILE_SIZE + (Math.random() - 0.5) * 64;
+      spawnY = (this.mapConfig.height / 2) * TILE_SIZE + (Math.random() - 0.5) * 64;
+    } else {
+      spawnX = 25 * TILE_SIZE + (Math.random() - 0.5) * 64;
+      spawnY = 25 * TILE_SIZE + (Math.random() - 0.5) * 64;
+    }
     const player = new Player(spawnX, spawnY);
     this.serverPlayers.set(client.sessionId, player);
 
-    const ps = new PlayerState();
+    const ps = new PlayerSchema();
     ps.x = spawnX;
     ps.y = spawnY;
-    ps.name = options?.name || `Player ${this.serverPlayers.size}`;
+    ps.name = options?.playerName || `Player ${this.serverPlayers.size}`;
+    ps.color = options?.playerColor || '#e53935';
     this.state.players.set(client.sessionId, ps);
   }
 
@@ -120,6 +186,10 @@ export class GameRoom extends Room<GameRoomState> {
     const found = MAPS.find(m => m.name === mapName);
     this.mapConfig = found || MAPS[0];
 
+    // Generate deterministic map tiles with a seed shared to all clients
+    const mapSeed = Math.floor(Math.random() * 2147483647);
+    regenerateTiles(this.mapConfig, mapSeed);
+
     this.walls = CollisionSystem.getWallRects(
       this.mapConfig.tiles, this.mapConfig.width, this.mapConfig.height,
     );
@@ -127,6 +197,8 @@ export class GameRoom extends Room<GameRoomState> {
     this.state.status = 'playing';
     this.state.mapWidth = this.mapConfig.width;
     this.state.mapHeight = this.mapConfig.height;
+    this.state.mapIndex = MAPS.indexOf(this.mapConfig);
+    this.state.mapSeed = mapSeed;
 
     this.spawnSystem.reset();
     this.spawnSystem.setMapBounds(this.mapConfig.width, this.mapConfig.height);
@@ -136,7 +208,10 @@ export class GameRoom extends Room<GameRoomState> {
     this.spawnSystem.onWaveStart = (wave: number) => {
       this.state.wave = wave;
       for (const player of this.serverPlayers.values()) {
-        player.setWave(wave);
+        // Only update wave for alive players — dead players keep the wave they died on
+        if (player.alive) {
+          player.setWave(wave);
+        }
       }
     };
     this.spawnSystem.onWaveComplete = () => {
@@ -168,15 +243,7 @@ export class GameRoom extends Room<GameRoomState> {
   private gameLoop(dt: number): void {
     const delta = dt / 1000; // ms → seconds
 
-    // Auto-start when players are ready
-    if (this.state.status === 'waiting' && this.serverPlayers.size >= 1) {
-      const hasInput = Array.from(this.inputQueues.values()).some(q => q.length > 0);
-      if (hasInput) {
-        this.startGame();
-        return;
-      }
-    }
-
+    // Game starts via startGame message (from lobby)
     if (this.state.status !== 'playing') return;
 
     this.gameTime += delta;
@@ -196,10 +263,10 @@ export class GameRoom extends Room<GameRoomState> {
     // 5. Spawn system & waves
     this.updateSpawning(delta);
 
-    // 6. Collisions
-    this.processCollisions();
+    // 6. Collisions (entities vs walls, projectile hits) — pass delta for segment tracing
+    this.processCollisions(delta);
 
-    // 7. Coin pickups + magnet
+    // 7. Coin pickups + magnet (must run after wall collision resolution)
     this.processCoins(delta);
 
     // 8. Cleanup dead entities
@@ -208,7 +275,10 @@ export class GameRoom extends Room<GameRoomState> {
     // 9. Check game over
     this.checkGameOver();
 
-    // 10. Sync internal state → Colyseus Schema
+    // 10. Assign server-side IDs to new entities before sync
+    this.assignIds();
+
+    // 11. Sync internal state → Colyseus Schema
     this.syncState();
   }
 
@@ -256,9 +326,21 @@ export class GameRoom extends Room<GameRoomState> {
 
       const target = this.findNearestAlivePlayer(z.pos);
       if (target) {
-        const damageEvents = z.updateServer(dt, target.pos, target.size, this.walls);
+        const damageEvents = z.updateServer(
+          dt, target.pos, target.size,
+          this.walls,
+          this.mapConfig.tiles,
+          this.walls,
+          this.mapConfig.width,
+          this.mapConfig.height,
+        );
         for (const event of damageEvents) {
-          const victim = this.serverPlayers.get(event.targetId);
+          // Check line-of-sight — don't let zombies attack through walls
+          if (!CollisionSystem.hasLineOfSight(z.pos.x, z.pos.y, target.pos.x, target.pos.y, this.walls, false, false)) {
+            continue;
+          }
+          // Apply damage to the target player directly (targetId is '' in the event)
+          const victim = target;
           if (victim && victim.invincibleTimer <= 0) {
             victim.takeDamage(event.damage);
             if (victim.alive) {
@@ -304,9 +386,9 @@ export class GameRoom extends Room<GameRoomState> {
     }
   }
 
-  private processCollisions(): void {
-    // Projectile vs walls
-    CollisionSystem.processProjectileWallCollision(this.serverProjectiles, this.walls);
+  private processCollisions(dt: number): void {
+    // Projectile vs walls (pass dt for segment-based corner-gap fix)
+    CollisionSystem.processProjectileWallCollision(this.serverProjectiles, this.walls, dt);
 
     // Projectile vs zombies (get kill credits)
     const killedZombies = CollisionSystem.processProjectileHits(this.serverProjectiles, this.serverZombies);
@@ -339,6 +421,14 @@ export class GameRoom extends Room<GameRoomState> {
       if (player.alive) CollisionSystem.resolveWallCollision(player, this.walls);
     }
 
+    // Player vs player (push apart)
+    const alivePlayers = Array.from(this.serverPlayers.values()).filter(p => p.alive);
+    for (let i = 0; i < alivePlayers.length; i++) {
+      for (let j = i + 1; j < alivePlayers.length; j++) {
+        CollisionSystem.resolveEntityCollision(alivePlayers[i], alivePlayers[j]);
+      }
+    }
+
     // Zombie vs walls
     for (const z of this.serverZombies) {
       if (z.alive) CollisionSystem.resolveWallCollision(z, this.walls);
@@ -362,6 +452,8 @@ export class GameRoom extends Room<GameRoomState> {
       const nearest = this.findNearestAlivePlayer(coin.pos);
       if (nearest) {
         coin.applyMagnet(dt, nearest.pos);
+        // Push coin out of walls so it doesn't pass through them
+        CollisionSystem.resolveWallCollision(coin, this.walls);
         if (coin.canCollect(nearest.pos, nearest.size)) {
           nearest.addMoney(coin.value);
           coin.alive = false;
@@ -381,7 +473,7 @@ export class GameRoom extends Room<GameRoomState> {
     if (aliveCount === 0) {
       this.state.status = 'gameover';
       console.log('[GameRoom] Game over — all players dead');
-      this.lockRoom = true;
+      this.lock();
     }
   }
 
@@ -392,7 +484,7 @@ export class GameRoom extends Room<GameRoomState> {
     for (const [sessionId, player] of this.serverPlayers) {
       let ps = this.state.players.get(sessionId);
       if (!ps) {
-        ps = new PlayerState();
+        ps = new PlayerSchema();
         this.state.players.set(sessionId, ps);
       }
       ps.x = player.pos.x;
@@ -407,6 +499,15 @@ export class GameRoom extends Room<GameRoomState> {
       ps.wave = player.wave;
       ps.alive = player.alive;
       ps.sprintTimer = player.sprintTimer;
+      const weapon = player.currentWeapon;
+      ps.weaponReloading = weapon.isReloading;
+      ps.weaponReloadTimer = weapon.reloadTimer;
+      ps.weaponReloadDuration = weapon.config.reloadTime;
+      ps.weaponName = weapon.config.name;
+      ps.weaponAmmo = weapon.currentAmmo;
+      ps.weaponMaxAmmo = weapon.config.magazineSize;
+      ps.weaponCount = player.weapons.length;
+      ps.weaponIndex = player.currentWeaponIndex;
     }
     // Remove stale player states
     for (const sid of this.state.players.keys()) {
@@ -424,7 +525,7 @@ export class GameRoom extends Room<GameRoomState> {
 
       let zs = this.state.zombies.get(id);
       if (!zs) {
-        zs = new ZombieState();
+        zs = new ZombieSchema();
         this.state.zombies.set(id, zs);
       }
       zs.x = z.pos.x;
@@ -457,7 +558,7 @@ export class GameRoom extends Room<GameRoomState> {
 
       let ps = this.state.projectiles.get(id);
       if (!ps) {
-        ps = new ProjectileState();
+        ps = new ProjectileSchema();
         this.state.projectiles.set(id, ps);
       }
       ps.x = p.pos.x;
@@ -484,7 +585,7 @@ export class GameRoom extends Room<GameRoomState> {
 
       let cs = this.state.coins.get(id);
       if (!cs) {
-        cs = new CoinState();
+        cs = new CoinSchema();
         this.state.coins.set(id, cs);
       }
       cs.x = c.pos.x;

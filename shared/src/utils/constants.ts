@@ -15,6 +15,7 @@ export const ZOMBIE_DAMAGE = 10;
 export const ZOMBIE_ATTACK_RANGE = 20;
 export const ZOMBIE_ATTACK_COOLDOWN = 1;
 export const ZOMBIE_MONEY_BASE = 10;
+export const ZOMBIE_ESCAPE_SPEED_MULTIPLIER = 1.5;
 
 // Waves
 export const WAVE_DURATION = 5;

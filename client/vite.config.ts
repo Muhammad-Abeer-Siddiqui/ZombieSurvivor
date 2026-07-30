@@ -13,7 +13,16 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/ws': 'ws://localhost:2567',
+      // Colyseus matchmaking HTTP + WebSocket
+      '/matchmake': {
+        target: 'http://localhost:2567',
+        ws: true,
+      },
+      // Colyseus room connections (WebSocket upgrade)
+      '/game': {
+        target: 'http://localhost:2567',
+        ws: true,
+      },
     },
   },
   root: '.',

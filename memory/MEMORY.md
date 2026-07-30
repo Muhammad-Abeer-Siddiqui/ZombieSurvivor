@@ -1,0 +1,3 @@
+- [multiplayer-phase3-complete](multiplayer-phase3-complete.md) — Phase 3 client networking architecture
+- [coin-wall-collision-fix](coin-wall-collision-fix.md) — Coins no longer pass through walls via magnet
+- [zombie-line-of-sight-fix](zombie-line-of-sight-fix.md) — Zombies can't attack through walls + server damage fix

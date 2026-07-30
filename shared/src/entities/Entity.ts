@@ -10,7 +10,7 @@ export abstract class Entity {
   angle: number = 0;
 
   // Hit flash
-  protected hitFlashTimer: number = 0;
+  hitFlashTimer: number = 0;
   protected hitFlashDuration: number = 0.3;
 
   constructor(x: number, y: number, size: number, health: number) {

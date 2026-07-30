@@ -1,7 +1,12 @@
 import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
-import { Player } from '@zombie-survivor/shared';
+import { Player, Vec2 } from '@zombie-survivor/shared';
 
 export class GameOverScreen {
+  /** Button area for click detection (world coords, centered on x) */
+  private get buttonRect(): { x: number; y: number; w: number; h: number } {
+    return { x: CANVAS_WIDTH / 2 - 120, y: 510, w: 240, h: 44 };
+  }
+
   draw(ctx: CanvasRenderingContext2D, player: Player): void {
     // Overlay
     ctx.fillStyle = 'rgba(0,0,0,0.75)';
@@ -31,20 +36,34 @@ export class GameOverScreen {
       ctx.fillText(stats[i], CANVAS_WIDTH / 2, startY + i * spacing);
     }
 
-    // Restart prompt
-    ctx.fillStyle = COLORS.uiAccent;
-    ctx.font = 'bold 18px monospace';
-    ctx.fillText('Press ENTER to restart', CANVAS_WIDTH / 2, 450);
-    ctx.fillStyle = '#888';
-    ctx.font = '14px monospace';
-    ctx.fillText('Press M for main menu', CANVAS_WIDTH / 2, 480);
+    // BACK TO MENU button (clickable)
+    const btn = this.buttonRect;
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+    ctx.strokeStyle = '#5a3e00';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('BACK TO MENU', CANVAS_WIDTH / 2, btn.y + 28);
   }
 
   handleInput(
-    isPressed: (key: string) => boolean,
-  ): 'restart' | 'menu' | null {
-    if (isPressed('Enter') || isPressed('Space')) return 'restart';
-    if (isPressed('KeyM')) return 'menu';
+    justClicked: boolean = false,
+    mousePos?: Vec2,
+  ): 'menu' | null {
+    // Only the clickable BACK TO MENU button works — no keyboard shortcuts
+    if (justClicked && mousePos) {
+      const btn = this.buttonRect;
+      if (
+        mousePos.x >= btn.x && mousePos.x <= btn.x + btn.w &&
+        mousePos.y >= btn.y && mousePos.y <= btn.y + btn.h
+      ) {
+        return 'menu';
+      }
+    }
+
     return null;
   }
 }

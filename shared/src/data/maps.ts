@@ -1,3 +1,5 @@
+import { seededRandom } from '../utils/math';
+
 export interface MapConfig {
   id: string;
   name: string;
@@ -8,6 +10,7 @@ export interface MapConfig {
   floorColor: string;
   wallColor: string;
   wallHeight: number;
+  wallDensity: number; // interior wall density (0..1) for seeded generation
 }
 
 // Tile types
@@ -34,6 +37,87 @@ function createMap(width: number, height: number, wallDensity: number): number[]
   return tiles;
 }
 
+/**
+ * Flood-fill from the center to remove enclosed pockets.
+ * Any empty tile not reachable from the center gets filled as a wall,
+ * preventing zombies from spawning in unreachable areas.
+ */
+export function removeEnclosedPockets(tiles: number[][], width: number, height: number): void {
+  const visited: boolean[][] = Array.from({ length: height }, () => Array(width).fill(false));
+  const queue: [number, number][] = [];
+
+  // Start flood-fill from the center tile
+  const cx = Math.floor(width / 2);
+  const cy = Math.floor(height / 2);
+
+  if (tiles[cy][cx] !== TILE_EMPTY) {
+    // Center is a wall — find nearest empty tile via expanding search
+    let found = false;
+    for (let r = 1; r < Math.max(width, height) && !found; r++) {
+      for (let dx = -r; dx <= r && !found; dx++) {
+        for (let dy = -r; dy <= r && !found; dy++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx >= 0 && nx < width && ny >= 0 && ny < height && tiles[ny][nx] === TILE_EMPTY) {
+            queue.push([nx, ny]);
+            visited[ny][nx] = true;
+            found = true;
+          }
+        }
+      }
+    }
+  } else {
+    queue.push([cx, cy]);
+    visited[cy][cx] = true;
+  }
+
+  // BFS to find all reachable empty tiles
+  while (queue.length > 0) {
+    const [x, y] = queue.shift()!;
+    for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+      if (nx >= 0 && nx < width && ny >= 0 && ny < height && !visited[ny][nx] && tiles[ny][nx] === TILE_EMPTY) {
+        visited[ny][nx] = true;
+        queue.push([nx, ny]);
+      }
+    }
+  }
+
+  // Fill unreachable empty tiles as walls
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (tiles[y][x] === TILE_EMPTY && !visited[y][x]) {
+        tiles[y][x] = TILE_WALL;
+      }
+    }
+  }
+}
+
+/**
+ * Regenerate a map's tiles using a seeded RNG, ensuring deterministic
+ * results across server and all clients.
+ */
+export function regenerateTiles(map: MapConfig, seed: number): void {
+  const rng = seededRandom(seed);
+  const { width, height, wallDensity } = map;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      map.tiles[y][x] = rng() < wallDensity ? TILE_WALL : TILE_EMPTY;
+    }
+  }
+  // Border walls
+  for (let x = 0; x < width; x++) {
+    map.tiles[0][x] = TILE_WALL;
+    map.tiles[height - 1][x] = TILE_WALL;
+  }
+  for (let y = 0; y < height; y++) {
+    map.tiles[y][0] = TILE_WALL;
+    map.tiles[y][width - 1] = TILE_WALL;
+  }
+
+  // Remove enclosed pockets after generation
+  removeEnclosedPockets(map.tiles, width, height);
+}
+
 export const MAPS: MapConfig[] = [
   {
     id: 'graveyard',
@@ -45,6 +129,7 @@ export const MAPS: MapConfig[] = [
     floorColor: '#2d2d1e',
     wallColor: '#5a5a4a',
     wallHeight: 6,
+    wallDensity: 0.06,
   },
   {
     id: 'city_street',
@@ -56,6 +141,7 @@ export const MAPS: MapConfig[] = [
     floorColor: '#333344',
     wallColor: '#555577',
     wallHeight: 8,
+    wallDensity: 0.10,
   },
   {
     id: 'warehouse',
@@ -67,6 +153,7 @@ export const MAPS: MapConfig[] = [
     floorColor: '#2a2a2a',
     wallColor: '#5a4a3a',
     wallHeight: 10,
+    wallDensity: 0.14,
   },
   {
     id: 'helipad',
@@ -78,5 +165,6 @@ export const MAPS: MapConfig[] = [
     floorColor: '#2a3a2e',
     wallColor: '#4a5a4a',
     wallHeight: 4,
+    wallDensity: 0.04,
   },
 ];

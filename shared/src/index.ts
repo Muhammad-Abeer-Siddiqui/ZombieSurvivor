@@ -1,3 +1,6 @@
+// Rooms (Colyseus Schema — shared for client/server)
+export * from './rooms/GameRoomState';
+
 // Utils
 export * from './utils/math';
 export * from './utils/constants';
@@ -21,3 +24,4 @@ export * from './weapons/Weapon';
 export * from './systems/CollisionSystem';
 export * from './systems/SpawnSystem';
 export * from './systems/DifficultySystem';
+export * from './systems/PathfindingSystem';

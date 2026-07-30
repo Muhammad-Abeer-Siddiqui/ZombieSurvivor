@@ -57,6 +57,9 @@ export {
 export const CANVAS_WIDTH = 1024;
 export const CANVAS_HEIGHT = 768;
 
+// Player color palette for multiplayer
+export const PLAYER_COLORS = ['#e53935', '#43a047', '#1e88e5', '#fb8c00', '#8e24aa', '#00acc1', '#fdd835', '#6d4c41'];
+
 // Colors — client-only
 export const COLORS = {
   bg: '#1a1a2e',

@@ -1,7 +1,11 @@
 import http from 'http';
 import express from 'express';
 import cors from 'cors';
-import { Server } from 'colyseus';
+import colyseus from 'colyseus';
+import { WebSocketTransport } from '@colyseus/ws-transport';
+import { GameRoom } from './rooms/GameRoom';
+
+const { Server } = colyseus;
 
 const PORT = Number(process.env.PORT) || 2567;
 
@@ -20,8 +24,15 @@ app.get('/', (_req, res) => {
 
 const httpServer = http.createServer(app);
 const gameServer = new Server({
-  server: httpServer,
+  transport: new WebSocketTransport({
+    server: httpServer,
+    pingInterval: 5000,
+    pingMaxRetries: 3,
+  }),
 });
+
+// Register game room
+gameServer.define('game', GameRoom);
 
 gameServer.listen(PORT);
 console.log(`[server] listening on ws://localhost:${PORT}`);

@@ -1,0 +1,162 @@
+import { Client, Room } from 'colyseus.js';
+import { GameRoomState, PlayerInput } from '@zombie-survivor/shared';
+
+/** Callback fired when the connection/room state changes */
+export interface ConnectionStatus {
+  connected: boolean;
+  roomId?: string;
+  sessionId?: string;
+  error?: string;
+}
+
+/**
+ * Wraps a Colyseus room connection.
+ * - Connects to the server via WebSocket
+ * - Sends PlayerInput each frame
+ * - Exposes the room state for rendering
+ */
+export class NetworkManager {
+  private client: Client;
+  private room: Room<GameRoomState> | null = null;
+  private _sessionId: string = '';
+  private _connectionStatus: ConnectionStatus = { connected: false };
+
+  /** Callback fired when connection status changes */
+  onStatusChange: ((status: ConnectionStatus) => void) | null = null;
+
+  /** Callback fired when room state changes (per-frame sync) */
+  onStateChange: ((state: GameRoomState) => void) | null = null;
+
+  /** Server URL — set via VITE_SERVER_URL env var, or default to localhost:2567 for dev */
+  private static getServerUrl(): string {
+    return import.meta.env.VITE_SERVER_URL || 'http://localhost:2567';
+  }
+
+  constructor() {
+    this.client = new Client(NetworkManager.getServerUrl());
+  }
+
+  /** The Colyseus session ID (set after joining) */
+  get sessionId(): string {
+    return this._sessionId;
+  }
+
+  /** Current connection status */
+  get connectionStatus(): ConnectionStatus {
+    return this._connectionStatus;
+  }
+
+  /** Access the room directly for advanced use */
+  getRoom(): Room<GameRoomState> | null {
+    return this.room;
+  }
+
+  /** Set up listeners on the current room (shared setup method) */
+  private setupRoomListeners(): void {
+    if (!this.room) return;
+
+    this._sessionId = this.room.sessionId;
+    this._connectionStatus = {
+      connected: true,
+      roomId: this.room.roomId,
+      sessionId: this.room.sessionId,
+    };
+    this.onStatusChange?.(this._connectionStatus);
+
+    // Listen for state changes
+    this.room.onStateChange((state: GameRoomState) => {
+      this.onStateChange?.(state);
+    });
+
+    // Listen for errors
+    this.room.onError((code: number, message?: string) => {
+      console.error(`[Network] Room error ${code}: ${message}`);
+      this._connectionStatus = { ...this._connectionStatus, error: message };
+      this.onStatusChange?.(this._connectionStatus);
+    });
+
+    // Listen for leave
+    this.room.onLeave((code: number) => {
+      console.log(`[Network] Left room (code: ${code})`);
+      this._connectionStatus = { connected: false };
+      this.onStatusChange?.(this._connectionStatus);
+      this.room = null;
+    });
+  }
+
+  /** Join or create a game room (backward compatible — used for quick-join) */
+  async joinOrCreate(options?: { name?: string }): Promise<void> {
+    try {
+      this.room = await this.client.joinOrCreate<GameRoomState>('game', options, GameRoomState);
+      this.setupRoomListeners();
+      console.log(`[Network] Joined room ${this.room.roomId} as ${this.room.sessionId}`);
+    } catch (err: any) {
+      console.error('[Network] Failed to join room:', err);
+      this._connectionStatus = { connected: false, error: err.message || String(err) };
+      this.onStatusChange?.(this._connectionStatus);
+      throw err;
+    }
+  }
+
+  /** Create a new room with player name and color */
+  async createRoom(options?: { playerName?: string; playerColor?: string }): Promise<string> {
+    try {
+      this.room = await this.client.create<GameRoomState>('game', options, GameRoomState);
+      this.setupRoomListeners();
+      const roomId = this.room.roomId;
+      console.log(`[Network] Created room ${roomId} as ${this.room.sessionId}`);
+      return roomId;
+    } catch (err: any) {
+      console.error('[Network] Failed to create room:', err);
+      this._connectionStatus = { connected: false, error: err.message || String(err) };
+      this.onStatusChange?.(this._connectionStatus);
+      throw err;
+    }
+  }
+
+  /** Join an existing room by its room ID */
+  async joinRoomById(roomId: string, options?: { playerName?: string; playerColor?: string }): Promise<void> {
+    try {
+      this.room = await this.client.joinById<GameRoomState>(roomId, options, GameRoomState);
+      this.setupRoomListeners();
+      console.log(`[Network] Joined room ${roomId} as ${this.room.sessionId}`);
+    } catch (err: any) {
+      console.error('[Network] Failed to join room by ID:', err);
+      this._connectionStatus = { connected: false, error: err.message || String(err) };
+      this.onStatusChange?.(this._connectionStatus);
+      throw err;
+    }
+  }
+
+  /** Send a PlayerInput packet to the server */
+  sendInput(input: PlayerInput): void {
+    if (!this.room) return;
+    this.room.send('input', input);
+  }
+
+  /** Send a ready signal */
+  sendReady(): void {
+    if (!this.room) return;
+    this.room.send('ready', {});
+  }
+
+  /** Leave the current room */
+  async leave(): Promise<void> {
+    if (this.room) {
+      await this.room.leave();
+      this.room = null;
+    }
+    this._connectionStatus = { connected: false };
+    this.onStatusChange?.(this._connectionStatus);
+  }
+
+  /** Clean up */
+  dispose(): void {
+    if (this.room) {
+      this.room.removeAllListeners();
+      this.room.leave();
+      this.room = null;
+    }
+    this._connectionStatus = { connected: false };
+  }
+}
