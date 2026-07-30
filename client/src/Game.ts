@@ -767,19 +767,25 @@ export class Game {
         }
       }
 
-      // Server reconciliation: smoothly correct if predicted drifts too far from server
+      // Server reconciliation: only correct if something pushed us externally
+      // (knockback, other player collision, etc.). Normal movement prediction
+      // is always ahead of the server due to latency, so we ignore small drift.
       const driftX = localPlayer.x - this.mpPredictedX;
       const driftY = localPlayer.y - this.mpPredictedY;
       const drift = Math.sqrt(driftX * driftX + driftY * driftY);
       if (drift > TILE_SIZE * 3) {
-        // Way off — snap to server (was pushed, teleported, etc.)
+        // Big difference — something external moved us (knockback, push, respawn)
         this.mpPredictedX = localPlayer.x;
         this.mpPredictedY = localPlayer.y;
         this.mpPredictedAngle = localPlayer.angle;
-      } else if (drift > TILE_SIZE * 0.5) {
-        // Moderate drift — nudge toward server by 20%
-        this.mpPredictedX += driftX * 0.2;
-        this.mpPredictedY += driftY * 0.2;
+      }
+      // Small drift is normal (server is behind due to latency) — ignore it
+      // Also drift from knockback is handled: the schema gets the server position
+      // with knockback applied, and we let the server push show through.
+      else if (drift > TILE_SIZE * 1.5) {
+        // Moderate drift — gentle nudge (10%) to prevent long-term desync
+        this.mpPredictedX += driftX * 0.1;
+        this.mpPredictedY += driftY * 0.1;
       }
 
       // Sync Schema to predicted so other local code (HUD, shop) sees correct position
