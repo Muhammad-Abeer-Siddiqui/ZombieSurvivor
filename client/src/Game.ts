@@ -87,6 +87,10 @@ export class Game {
   private coinBobPhases: Map<string, number> = new Map();
   private mpInputTimer: number = 0;
   private readonly MP_INPUT_INTERVAL = 1 / 30;
+  // Client-side prediction: separate from Schema to avoid rubberbanding
+  private mpPredictedX: number = 0;
+  private mpPredictedY: number = 0;
+  private mpPredictedAngle: number = 0;
   private mpLastWave: number = 0;
 
   // Room system state
@@ -158,6 +162,10 @@ export class Game {
         this.prevMpZombieKeys.clear();
         this.mpZombieData.clear();
         this.state = GameState.MultiplayerPlaying;
+        // Reset client-side prediction for the new game
+        this.mpPredictedX = 0;
+        this.mpPredictedY = 0;
+        this.mpPredictedAngle = 0;
       }
 
       // Game over in multiplayer
@@ -718,49 +726,76 @@ export class Game {
     // Find local player in state
     const localPlayer = this.mpState.players.get(this.mySessionId);
     if (localPlayer && localPlayer.alive) {
-      // Throttle input sending to match server rate
-      this.mpInputTimer -= dt;
-      if (this.mpInputTimer <= 0) {
-        this.mpInputTimer = this.MP_INPUT_INTERVAL;
+      // Initialize predicted position from Schema on first frame
+      if (this.mpPredictedX === 0 && this.mpPredictedY === 0) {
+        this.mpPredictedX = localPlayer.x;
+        this.mpPredictedY = localPlayer.y;
+        this.mpPredictedAngle = localPlayer.angle;
+      }
 
-        // Gather and send input
-        const input = this.inputCollector.collect(
-          this.input, this.camera,
-          { x: localPlayer.x, y: localPlayer.y },
-        );
-        this.networkManager.sendInput(input);
+      // Gather input every frame
+      const input = this.inputCollector.collect(
+        this.input, this.camera,
+        { x: this.mpPredictedX, y: this.mpPredictedY },
+      );
 
-        // Client-side prediction: apply movement locally for responsive feel
-        localPlayer.x += input.moveX * PLAYER_SPEED * dt;
-        localPlayer.y += input.moveY * PLAYER_SPEED * dt;
-        if (input.aimAngle !== undefined) {
-          localPlayer.angle = input.aimAngle;
-        }
-        // Apply wall collision to predicted position so we don't rubberband
-        const predEntity = { pos: { x: localPlayer.x, y: localPlayer.y }, size: PLAYER_SIZE };
-        CollisionSystem.resolveWallCollision(predEntity as any, this.walls);
-        localPlayer.x = predEntity.pos.x;
-        localPlayer.y = predEntity.pos.y;
+      // Client-side prediction: move locally EVERY frame for smooth feel
+      this.mpPredictedX += input.moveX * PLAYER_SPEED * dt;
+      this.mpPredictedY += input.moveY * PLAYER_SPEED * dt;
+      if (input.aimAngle !== undefined) {
+        this.mpPredictedAngle = input.aimAngle;
+      }
+      // Apply wall collision to predicted position
+      const predEntity = { pos: { x: this.mpPredictedX, y: this.mpPredictedY }, size: PLAYER_SIZE };
+      CollisionSystem.resolveWallCollision(predEntity as any, this.walls);
+      this.mpPredictedX = predEntity.pos.x;
+      this.mpPredictedY = predEntity.pos.y;
 
-        // Player vs player repulsion — push local player away from others
-        for (const [sid, ps] of this.mpState.players) {
-          if (sid === this.mySessionId || !ps.alive) continue;
-          const dx = localPlayer.x - ps.x;
-          const dy = localPlayer.y - ps.y;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          const minDist = PLAYER_SIZE * 2;
-          if (dist < minDist && dist > 0) {
-            const overlap = (minDist - dist) / 2;
-            const nx = dx / dist;
-            const ny = dy / dist;
-            localPlayer.x += nx * overlap;
-            localPlayer.y += ny * overlap;
-          }
+      // Player vs player repulsion — push local player away from others
+      for (const [sid, ps] of this.mpState.players) {
+        if (sid === this.mySessionId || !ps.alive) continue;
+        const dx = this.mpPredictedX - ps.x;
+        const dy = this.mpPredictedY - ps.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const minDist = PLAYER_SIZE * 2;
+        if (dist < minDist && dist > 0) {
+          const overlap = (minDist - dist) / 2;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          this.mpPredictedX += nx * overlap;
+          this.mpPredictedY += ny * overlap;
         }
       }
 
+      // Server reconciliation: smoothly correct if predicted drifts too far from server
+      const driftX = localPlayer.x - this.mpPredictedX;
+      const driftY = localPlayer.y - this.mpPredictedY;
+      const drift = Math.sqrt(driftX * driftX + driftY * driftY);
+      if (drift > TILE_SIZE * 3) {
+        // Way off — snap to server (was pushed, teleported, etc.)
+        this.mpPredictedX = localPlayer.x;
+        this.mpPredictedY = localPlayer.y;
+        this.mpPredictedAngle = localPlayer.angle;
+      } else if (drift > TILE_SIZE * 0.5) {
+        // Moderate drift — nudge toward server by 20%
+        this.mpPredictedX += driftX * 0.2;
+        this.mpPredictedY += driftY * 0.2;
+      }
+
+      // Sync Schema to predicted so other local code (HUD, shop) sees correct position
+      localPlayer.x = this.mpPredictedX;
+      localPlayer.y = this.mpPredictedY;
+      localPlayer.angle = this.mpPredictedAngle;
+
+      // Throttle input sending to match server rate (send at 30Hz)
+      this.mpInputTimer -= dt;
+      if (this.mpInputTimer <= 0) {
+        this.mpInputTimer = this.MP_INPUT_INTERVAL;
+        this.networkManager.sendInput(input);
+      }
+
       // Camera follows local player
-      this.camera.follow({ x: localPlayer.x, y: localPlayer.y }, dt);
+      this.camera.follow({ x: this.mpPredictedX, y: this.mpPredictedY }, dt);
 
       // === Particle effects ===
       // Trail particles when moving
@@ -768,8 +803,8 @@ export class Game {
       if (moveDir.x !== 0 || moveDir.y !== 0) {
         const isSprinting = this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
         this.mpParticleSystem.emit(
-          localPlayer.x - moveDir.x * PLAYER_SIZE * 1.5,
-          localPlayer.y - moveDir.y * PLAYER_SIZE * 1.5,
+          this.mpPredictedX - moveDir.x * PLAYER_SIZE * 1.5,
+          this.mpPredictedY - moveDir.y * PLAYER_SIZE * 1.5,
           isSprinting ? 4 : 1,
           {
             color: isSprinting ? '#80deea' : '#4fc3f7',
@@ -783,9 +818,9 @@ export class Game {
       // Muzzle flash on shoot
       if (this.input.justClicked) {
         this.mpParticleSystem.muzzleFlash(
-          localPlayer.x + Math.cos(localPlayer.angle) * PLAYER_SIZE * 1.5,
-          localPlayer.y + Math.sin(localPlayer.angle) * PLAYER_SIZE * 1.5,
-          localPlayer.angle,
+          this.mpPredictedX + Math.cos(this.mpPredictedAngle) * PLAYER_SIZE * 1.5,
+          this.mpPredictedY + Math.sin(this.mpPredictedAngle) * PLAYER_SIZE * 1.5,
+          this.mpPredictedAngle,
         );
       }
     } else {
