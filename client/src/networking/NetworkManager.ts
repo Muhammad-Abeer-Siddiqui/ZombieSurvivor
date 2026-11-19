@@ -37,6 +37,11 @@ export class NetworkManager {
     const configured = import.meta.env.VITE_SERVER_URL;
     if (configured) return configured;
 
+    // A production build served by the game server itself (tunnel or deploy)
+    // talks to that same origin; local dev/preview uses the separate server port.
+    const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+    if (!import.meta.env.DEV && !isLocalHost) return window.location.origin;
+
     const host = window.location.hostname || 'localhost';
     const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
     return `${protocol}//${host}:2567`;
