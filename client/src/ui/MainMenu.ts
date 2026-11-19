@@ -1,3 +1,4 @@
+import { Vec2, vec2 } from '@zombie-survivor/shared';
 import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
 
 export class MainMenu {
@@ -73,7 +74,11 @@ export class MainMenu {
     }
   }
 
-  handleInput(isPressed: (key: string) => boolean): string | null {
+  handleInput(
+    isPressed: (key: string) => boolean,
+    clicked: boolean = false,
+    mousePos: Vec2 = vec2(0, 0),
+  ): string | null {
     if (isPressed('ArrowUp') || isPressed('KeyW')) {
       this.selectedOption = (this.selectedOption - 1 + this.options.length) % this.options.length;
     }
@@ -83,6 +88,20 @@ export class MainMenu {
     if (isPressed('Enter') || isPressed('Space')) {
       if (this.selectedOption === 0) return 'start';
       if (this.selectedOption === 1) return 'multiplayer';
+    }
+
+    // Tap / click directly on an option
+    if (clicked) {
+      const startY = 400;
+      const spacing = 50;
+      for (let i = 0; i < this.options.length; i++) {
+        const y = startY + i * spacing;
+        if (mousePos.y >= y - 20 && mousePos.y <= y + 20) {
+          this.selectedOption = i;
+          if (this.selectedOption === 0) return 'start';
+          if (this.selectedOption === 1) return 'multiplayer';
+        }
+      }
     }
     return null;
   }

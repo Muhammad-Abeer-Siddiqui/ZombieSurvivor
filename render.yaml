@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: zombie-survivor-server
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm run build --workspace=shared
+    startCommand: npm run start --workspace=server
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

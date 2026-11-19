@@ -20,6 +20,8 @@ export interface PlayerInput {
   reloading: boolean;
   switchToSlot: number; // -1 = no switch, 0 or 1
   sequence: number;    // monotonic counter
+  predictedX: number;  // client's predicted position (for bullet spawn alignment)
+  predictedY: number;
 }
 
 export class Player extends Entity {
@@ -78,11 +80,15 @@ export class Player extends Entity {
   }
 
   /** Server-side: try to shoot, returns projectiles created */
-  tryShoot(shooting: boolean, ownerId: string = ''): Projectile[] {
+  tryShoot(shooting: boolean, ownerId: string = '', bulletX?: number, bulletY?: number): Projectile[] {
     if (!shooting) return [];
+    // Use client's predicted position for bullet spawn (more accurate),
+    // fall back to server position if not provided
+    const spawnX = bulletX ?? this.pos.x;
+    const spawnY = bulletY ?? this.pos.y;
     const projectiles = this.currentWeapon.fire(
-      this.pos.x,
-      this.pos.y,
+      spawnX,
+      spawnY,
       this.angle,
       this.damageBonus,
     );

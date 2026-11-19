@@ -1,5 +1,5 @@
 import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
-import { MAPS, MapConfig } from '@zombie-survivor/shared';
+import { MAPS, MapConfig, Vec2, vec2 } from '@zombie-survivor/shared';
 
 export class MapSelect {
   selectedIndex: number = 0;
@@ -78,7 +78,11 @@ export class MapSelect {
     }
   }
 
-  handleInput(isPressed: (key: string) => boolean): MapConfig | null {
+  handleInput(
+    isPressed: (key: string) => boolean,
+    clicked: boolean = false,
+    mousePos: Vec2 = vec2(0, 0),
+  ): MapConfig | null {
     if (isPressed('ArrowLeft') || isPressed('KeyA')) {
       this.selectedIndex = (this.selectedIndex - 1 + MAPS.length) % MAPS.length;
     }
@@ -87,6 +91,24 @@ export class MapSelect {
     }
     if (isPressed('Enter') || isPressed('Space')) {
       return MAPS[this.selectedIndex];
+    }
+
+    // Tap / click a map card directly
+    if (clicked) {
+      const cardW = 200;
+      const cardH = 160;
+      const spacing = 30;
+      const totalW = MAPS.length * cardW + (MAPS.length - 1) * spacing;
+      const startX = CANVAS_WIDTH / 2 - totalW / 2;
+      const startY = 180;
+      for (let i = 0; i < MAPS.length; i++) {
+        const cx = startX + i * (cardW + spacing);
+        if (mousePos.x >= cx && mousePos.x <= cx + cardW &&
+            mousePos.y >= startY && mousePos.y <= startY + cardH) {
+          this.selectedIndex = i;
+          return MAPS[i];
+        }
+      }
     }
     return null;
   }

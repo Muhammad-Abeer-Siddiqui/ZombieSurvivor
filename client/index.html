@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Zombie Survivor</title>
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-LWEVCSR140"></script>
@@ -15,15 +15,39 @@
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body { width: 100%; height: 100%; overflow: hidden; background: #111; }
+      /* Mobile: let the game own every touch — no scroll, zoom, or pull-to-refresh */
+      html, body, canvas {
+        touch-action: none;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        overscroll-behavior: none;
+      }
       canvas {
         display: block;
         margin: 0 auto;
         background: #1a1a2e;
         cursor: crosshair;
       }
+      /* Rotation hint: only shown on phones held in portrait */
+      #rotate-hint {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 999;
+        background: #111;
+        color: #888;
+        font: 16px monospace;
+        text-align: center;
+        padding-top: 40vh;
+      }
+      @media (orientation: portrait) and (pointer: coarse) {
+        #rotate-hint { display: block; }
+      }
     </style>
   </head>
   <body>
+    <div id="rotate-hint">↻ Rotate your phone<br />for the best experience</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

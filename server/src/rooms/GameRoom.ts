@@ -307,7 +307,7 @@ export class GameRoom extends Room<GameRoomState> {
       const lastInput = this.lastInputs.get(sessionId);
       const isShooting = lastInput ? lastInput.shooting : false;
 
-      const newProjectiles = player.tryShoot(isShooting, sessionId);
+      const newProjectiles = player.tryShoot(isShooting, sessionId, lastInput?.predictedX, lastInput?.predictedY);
       if (newProjectiles.length > 0) {
         this.serverProjectiles.push(...newProjectiles);
       }

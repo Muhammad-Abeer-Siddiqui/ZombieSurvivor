@@ -25,6 +25,8 @@ export class InputCollector {
       reloading: input.isPressed('KeyR'),
       switchToSlot: input.isPressed('Digit1') ? 0 : input.isPressed('Digit2') ? 1 : -1,
       sequence: this.sequence++,
+      predictedX: playerPos.x,
+      predictedY: playerPos.y,
     };
   }
 

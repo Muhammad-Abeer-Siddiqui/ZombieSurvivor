@@ -1,16 +1,41 @@
 import {
-  PlayerSchema, ZombieSchema, CoinSchema, ProjectileSchema,
+  CoinSchema, ProjectileSchema,
   PLAYER_SIZE,
 } from '@zombie-survivor/shared';
 import { COLORS } from '../utils/constants';
 
+/** Fields needed to draw a player — satisfied by PlayerSchema or an interpolated view */
+export interface PlayerView {
+  x: number;
+  y: number;
+  angle: number;
+  scale: number;
+  color: string;
+  name: string;
+}
+
+/** Fields needed to draw a zombie — satisfied by ZombieSchema or an interpolated view */
+export interface ZombieView {
+  x: number;
+  y: number;
+  angle: number;
+  size: number;
+  color: string;
+  health: number;
+  maxHealth: number;
+  hitFlashTimer: number;
+  spawnTimer: number;
+  spawnDuration: number;
+}
+
 /**
  * Renderers for server-state entities (used in multiplayer mode).
- * These draw directly from Colyseus Schema state objects.
+ * These draw from Colyseus Schema state objects, or from interpolated view
+ * objects that override position/angle for smooth remote movement.
  */
 export class MultiplayerRenderer {
-  /** Draw a remote/local player from its PlayerSchema */
-  drawPlayer(ctx: CanvasRenderingContext2D, ps: PlayerSchema, isLocal: boolean): void {
+  /** Draw a remote/local player from its PlayerSchema or an interpolated view */
+  drawPlayer(ctx: CanvasRenderingContext2D, ps: PlayerView, isLocal: boolean): void {
     ctx.save();
     ctx.translate(ps.x, ps.y);
 
@@ -53,8 +78,8 @@ export class MultiplayerRenderer {
     ctx.restore();
   }
 
-  /** Draw a zombie from its ZombieSchema */
-  drawZombie(ctx: CanvasRenderingContext2D, zs: ZombieSchema): void {
+  /** Draw a zombie from its ZombieSchema or an interpolated view */
+  drawZombie(ctx: CanvasRenderingContext2D, zs: ZombieView): void {
     ctx.save();
     ctx.translate(zs.x, zs.y);
 

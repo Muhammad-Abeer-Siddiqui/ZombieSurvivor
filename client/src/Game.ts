@@ -18,13 +18,16 @@ import { MainMenu } from './ui/MainMenu';
 import { GameOverScreen } from './ui/GameOverScreen';
 import { MapSelect } from './ui/MapSelect';
 import { WaveAnnouncement } from './ui/WaveAnnouncement';
+import { TouchUI } from './ui/TouchUI';
+import { GAME_BUTTONS, SHOP_BUTTONS, PAUSE_BUTTONS } from './input/touchLayout';
 import { PlayerRenderer } from './entities/PlayerRenderer';
 import { ZombieRenderer } from './entities/ZombieRenderer';
 import { ProjectileRenderer } from './entities/ProjectileRenderer';
 import { CoinPickupRenderer } from './entities/CoinPickupRenderer';
 import { NetworkManager } from './networking/NetworkManager';
 import { InputCollector } from './networking/InputCollector';
-import { MultiplayerRenderer } from './networking/MultiplayerRenderer';
+import { MultiplayerRenderer, ZombieView } from './networking/MultiplayerRenderer';
+import { Interpolator } from './networking/Interpolator';
 import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS, PLAYER_COLORS } from './utils/constants';
 
 enum GameState {
@@ -75,6 +78,7 @@ export class Game {
   private gameOverScreen: GameOverScreen;
   private mapSelect: MapSelect;
   private waveAnnouncement: WaveAnnouncement;
+  private touchUI: TouchUI;
 
   // Multiplayer
   private networkManager: NetworkManager;
@@ -87,6 +91,11 @@ export class Game {
   private coinBobPhases: Map<string, number> = new Map();
   private mpInputTimer: number = 0;
   private readonly MP_INPUT_INTERVAL = 1 / 30;
+  // Remote entity interpolation — render players/zombies slightly behind the
+  // server so 30Hz snapshots turn into smooth movement at any frame rate.
+  private interpolator: Interpolator = new Interpolator();
+  private mpTime: number = 0;
+  private readonly MP_INTERP_DELAY = 0.1;
   // Client-side prediction: separate from Schema to avoid rubberbanding
   private mpPredictedX: number = 0;
   private mpPredictedY: number = 0;
@@ -101,6 +110,8 @@ export class Game {
   private mpActiveTextField: 'none' | 'name' | 'code' = 'none';
   private mpSelectedColorIndex: number = 0;
   private mpMenuCursor: number = 0;
+  /** Timestamp of the last "link copied" feedback in the lobby */
+  private inviteCopiedAt: number = 0;
 
   // Map
   private currentMap!: MapConfig;
@@ -108,6 +119,8 @@ export class Game {
 
   // State
   private state: GameState = GameState.Menu;
+  /** Where the game was before pausing (Playing or MultiplayerPlaying) so resume returns correctly */
+  private prePauseState: GameState = GameState.Playing;
   private waveTimer: number = 0;
   private gameTime: number = 0;
   private lastTime: number = 0;
@@ -134,6 +147,7 @@ export class Game {
     this.gameOverScreen = new GameOverScreen();
     this.mapSelect = new MapSelect();
     this.waveAnnouncement = new WaveAnnouncement();
+    this.touchUI = new TouchUI();
 
     // Multiplayer
     this.networkManager = new NetworkManager();
@@ -161,6 +175,8 @@ export class Game {
         this.mpParticleSystem.clear();
         this.prevMpZombieKeys.clear();
         this.mpZombieData.clear();
+        this.interpolator.clear();
+        this.mpTime = 0;
         this.state = GameState.MultiplayerPlaying;
         // Reset client-side prediction for the new game
         this.mpPredictedX = 0;
@@ -199,6 +215,9 @@ export class Game {
     this.spawnSystem.onWaveComplete = () => {
       this.waveTimer = WAVE_DURATION;
     };
+
+    // Support invite links: /?room=ABC123 opens the join screen pre-filled
+    this.applyInviteFromUrl();
   }
 
   start(): void {
@@ -233,6 +252,7 @@ export class Game {
 
   private update(dt: number): void {
     this.camera.update(dt);
+    this.updateTouchContext();
 
     switch (this.state) {
       case GameState.Menu: this.updateMenu(); break;
@@ -246,6 +266,34 @@ export class Game {
     }
   }
 
+  /** Which on-screen touch buttons are active per state + the weapon slot for the GUN toggle */
+  private updateTouchContext(): void {
+    switch (this.state) {
+      case GameState.Playing:
+      case GameState.MultiplayerPlaying: {
+        const inShop = this.shop.active;
+        this.input.setTouchButtons(inShop ? SHOP_BUTTONS : GAME_BUTTONS);
+        // While shopping every touch is a tap (buy rows, close footer), so
+        // disable the joystick/aim zones so taps aren't swallowed.
+        this.input.setGameplayTouch(!inShop);
+        if (this.state === GameState.Playing && this.player) {
+          this.input.setWeaponSlot(this.player.currentWeaponIndex);
+        } else {
+          const lp = this.mpState?.players.get(this.mySessionId);
+          if (lp) this.input.setWeaponSlot(lp.weaponIndex);
+        }
+        break;
+      }
+      case GameState.Paused:
+        this.input.setTouchButtons(PAUSE_BUTTONS);
+        this.input.setGameplayTouch(false);
+        break;
+      default:
+        this.input.setTouchButtons([]);
+        this.input.setGameplayTouch(false);
+    }
+  }
+
   private draw(): void {
     const { ctx } = this;
     ctx.fillStyle = '#111';
@@ -255,7 +303,14 @@ export class Game {
       case GameState.Menu: this.mainMenu.draw(ctx); break;
       case GameState.MultiplayerMenu: this.drawMultiplayerMenu(); break;
       case GameState.Playing: this.drawPlaying(); break;
-      case GameState.Paused: this.drawPlaying(); this.drawPauseOverlay(); break;
+      case GameState.Paused:
+        if (this.prePauseState === GameState.MultiplayerPlaying) {
+          this.drawMultiplayerPlaying();
+        } else {
+          this.drawPlaying();
+        }
+        this.drawPauseOverlay();
+        break;
       case GameState.MapSelect: this.mapSelect.draw(ctx); break;
       case GameState.GameOver:
         if (this.mpState) {
@@ -267,12 +322,24 @@ export class Game {
       case GameState.MultiplayerLobby: this.drawMultiplayerLobby(); break;
       case GameState.MultiplayerPlaying: this.drawMultiplayerPlaying(); break;
     }
+
+    // Mobile touch overlay — drawn last so buttons sit above everything
+    if (this.input.touchActive &&
+        (this.state === GameState.Playing ||
+         this.state === GameState.Paused ||
+         this.state === GameState.MultiplayerPlaying)) {
+      this.touchUI.draw(ctx, this.input);
+    }
   }
 
   // ============ Menu ============
 
   private updateMenu(): void {
-    const result = this.mainMenu.handleInput((key) => this.input.isPressed(key));
+    const result = this.mainMenu.handleInput(
+      (key) => this.input.isPressed(key),
+      this.input.justClicked,
+      this.input.mousePos,
+    );
     if (result === 'start') {
       this.mapSelect.reset();
       this.state = GameState.MapSelect;
@@ -292,7 +359,11 @@ export class Game {
   // ============ Map Select ============
 
   private updateMapSelect(): void {
-    const selected = this.mapSelect.handleInput((key) => this.input.isPressed(key));
+    const selected = this.mapSelect.handleInput(
+      (key) => this.input.isPressed(key),
+      this.input.justClicked,
+      this.input.mousePos,
+    );
     if (selected) this.initGame(selected);
     if (this.input.isPressed('Escape')) this.state = GameState.Menu;
   }
@@ -301,9 +372,15 @@ export class Game {
 
   private updatePaused(): void {
     if (this.input.isPressed('Escape') || this.input.isPressed('KeyP')) {
-      this.state = GameState.Playing;
+      this.state = this.prePauseState;
     }
     if (this.input.isPressed('KeyQ')) {
+      // Quitting a multiplayer match also disconnects from the room
+      if (this.prePauseState === GameState.MultiplayerPlaying) {
+        this.networkManager.dispose();
+        this.mpState = null;
+        this.mpLastWave = 0;
+      }
       this.state = GameState.Menu;
     }
   }
@@ -316,10 +393,13 @@ export class Game {
     ctx.font = 'bold 48px monospace';
     ctx.textAlign = 'center';
     ctx.fillText('PAUSED', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 20);
-    ctx.fillStyle = '#888';
-    ctx.font = '16px monospace';
-    ctx.fillText('Press ESC or P to resume', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 30);
-    ctx.fillText('Press Q to quit to menu', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 60);
+    if (!this.input.touchActive) {
+      // On touch devices the Resume/Quit buttons are drawn by TouchUI instead
+      ctx.fillStyle = '#888';
+      ctx.font = '16px monospace';
+      ctx.fillText('Press ESC or P to resume', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 30);
+      ctx.fillText('Press Q to quit to menu', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 60);
+    }
   }
 
   // ============ Game Over ============
@@ -337,6 +417,7 @@ export class Game {
           this.networkManager.dispose();
           this.mpState = null;
           this.mpLastWave = 0;
+          this.setInviteRoomInUrl(null);
           this.state = GameState.Menu;
           return;
         }
@@ -352,6 +433,74 @@ export class Game {
 
   // ============ Multiplayer Room Menu ============
 
+  /** Build the URL a player can share to join this room. */
+  private getInviteUrl(roomId: string): string {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.searchParams.set('room', roomId);
+    url.hash = '';
+    return url.toString();
+  }
+
+  /** Keep the address bar in sync so the normal browser copy button also works. */
+  private setInviteRoomInUrl(roomId: string | null): void {
+    try {
+      const url = new URL(window.location.href);
+      if (roomId) {
+        url.searchParams.set('room', roomId);
+      } else {
+        url.searchParams.delete('room');
+      }
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // replaceState can fail in sandboxed contexts; the link button still works
+    }
+  }
+
+  /** Pre-fill the join form when the page is opened from an invite link. */
+  private applyInviteFromUrl(): void {
+    const invitedRoom = new URLSearchParams(window.location.search).get('room');
+    if (!invitedRoom) return;
+
+    this.mpRoomCode = invitedRoom.trim();
+    this.mpMenuMode = 'join';
+    this.state = GameState.MultiplayerMenu;
+    this.connectionMessage = 'Invite link loaded — enter your name, then JOIN ROOM';
+  }
+
+  private copyInviteLink(): void {
+    const roomId = this.networkManager.connectionStatus.roomId;
+    if (!roomId) return;
+
+    const link = this.getInviteUrl(roomId);
+    const done = (): void => { this.inviteCopiedAt = performance.now(); };
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link)
+        .then(done)
+        .catch(() => { this.copyInviteFallback(link); done(); });
+    } else {
+      this.copyInviteFallback(link);
+      done();
+    }
+  }
+
+  /** Clipboard API needs a secure context (https/localhost); LAN http needs this. */
+  private copyInviteFallback(text: string): void {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand('copy');
+    } catch {
+      // Nothing else we can do; the URL is visible in the address bar
+    }
+    textarea.remove();
+  }
+
   private connectMultiplayer(): void {
     this.mpConnecting = true;
     this.connectionMessage = 'Connecting...';
@@ -364,9 +513,11 @@ export class Game {
         this.mpConnecting = false;
         this.mySessionId = this.networkManager.sessionId;
         this.state = GameState.MultiplayerLobby;
+        this.inviteCopiedAt = 0;
+        this.setInviteRoomInUrl(this.networkManager.connectionStatus.roomId || null);
       }).catch((err) => {
         console.error('Failed to create room:', err);
-        this.connectionMessage = `Failed to create room: ${err.message}`;
+        this.connectionMessage = `Failed to create room: ${NetworkManager.describeError(err)}`;
         this.mpConnecting = false;
       });
     } else {
@@ -377,9 +528,11 @@ export class Game {
         this.mpConnecting = false;
         this.mySessionId = this.networkManager.sessionId;
         this.state = GameState.MultiplayerLobby;
+        this.inviteCopiedAt = 0;
+        this.setInviteRoomInUrl(this.networkManager.connectionStatus.roomId || null);
       }).catch((err) => {
         console.error('Failed to join room:', err);
-        this.connectionMessage = `Failed to join: ${err.message}`;
+        this.connectionMessage = `Failed to join: ${NetworkManager.describeError(err)}`;
         this.mpConnecting = false;
       });
     }
@@ -573,9 +726,9 @@ export class Game {
     ctx.textAlign = 'center';
     ctx.fillText(btnLabel, cx, btnY + 32);
 
-    // Connection error
-    if (this.connectionMessage && this.connectionMessage.startsWith('Failed')) {
-      ctx.fillStyle = '#ef5350';
+    // Connection / invite message
+    if (this.connectionMessage) {
+      ctx.fillStyle = this.connectionMessage.startsWith('Failed') ? '#ef5350' : '#8bc34a';
       ctx.font = '12px monospace';
       ctx.textAlign = 'center';
       ctx.fillText(this.connectionMessage, cx, btnY + 80);
@@ -600,8 +753,19 @@ export class Game {
     if (this.input.isPressed('Escape')) {
       this.networkManager.dispose();
       this.mpConnecting = false;
+      this.setInviteRoomInUrl(null);
       this.state = GameState.Menu;
       return;
+    }
+
+    // Copy invite link button
+    if (this.input.justClicked) {
+      const cx = CANVAS_WIDTH / 2;
+      const mx = this.input.mousePos.x;
+      const my = this.input.mousePos.y;
+      if (mx >= cx - 130 && mx <= cx + 130 && my >= 202 && my <= 236) {
+        this.copyInviteLink();
+      }
     }
 
     // Click or ENTER on the START button
@@ -647,24 +811,33 @@ export class Game {
     ctx.fillText(roomId, cx, 165);
     ctx.fillStyle = '#666';
     ctx.font = '12px monospace';
-    ctx.fillText('Share this code with friends to join', cx, 195);
+    ctx.fillText('or send friends the invite link below', cx, 190);
+
+    // Copy invite link button
+    const copied = this.inviteCopiedAt > 0 && performance.now() - this.inviteCopiedAt < 1800;
+    ctx.fillStyle = copied ? '#2e7d32' : '#1f4e79';
+    ctx.fillRect(cx - 130, 202, 260, 34);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(copied ? 'LINK COPIED!' : 'COPY INVITE LINK', cx, 225);
 
     // Divider
     ctx.strokeStyle = '#333';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(cx - 200, 215);
-    ctx.lineTo(cx + 200, 215);
+    ctx.moveTo(cx - 200, 258);
+    ctx.lineTo(cx + 200, 258);
     ctx.stroke();
 
     // Connected players
     ctx.fillStyle = '#888';
     ctx.font = 'bold 16px monospace';
-    ctx.fillText('Connected Players', cx, 260);
+    ctx.fillText('Connected Players', cx, 290);
 
     if (this.mpState) {
       const players = Array.from(this.mpState.players.entries());
-      const startY = 290;
+      const startY = 318;
       for (let i = 0; i < players.length; i++) {
         const [sid, ps] = players[i];
         const isLocal = sid === this.mySessionId;
@@ -712,12 +885,25 @@ export class Game {
   private updateMultiplayerPlaying(dt: number): void {
     if (!this.mpState) return;
 
+    // Mobile pause button → pause overlay (Escape would disconnect in MP)
+    if (this.input.isPressed('TouchPause')) {
+      this.prePauseState = GameState.MultiplayerPlaying;
+      this.state = GameState.Paused;
+      return;
+    }
+
     // Press Escape to disconnect and return to menu
     if (this.input.isPressed('Escape')) {
       this.networkManager.dispose();
+      this.interpolator.clear();
+      this.setInviteRoomInUrl(null);
       this.state = GameState.Menu;
       return;
     }
+
+    // Advance the interpolation clock and record this frame's server snapshots
+    this.mpTime += dt;
+    this.recordInterpolationSnapshots();
 
     // Zoom via scroll
     const wheel = this.input.consumeWheelDelta();
@@ -740,8 +926,13 @@ export class Game {
       );
 
       // Client-side prediction: move locally EVERY frame for smooth feel
-      this.mpPredictedX += input.moveX * PLAYER_SPEED * dt;
-      this.mpPredictedY += input.moveY * PLAYER_SPEED * dt;
+      // Use the SAME speed as the server to prevent desync
+      let moveSpeed = PLAYER_SPEED;
+      if (input.sprinting && localPlayer.sprintTimer > 0) {
+        moveSpeed *= 1.6; // match server's sprintSpeedMultiplier
+      }
+      this.mpPredictedX += input.moveX * moveSpeed * dt;
+      this.mpPredictedY += input.moveY * moveSpeed * dt;
       if (input.aimAngle !== undefined) {
         this.mpPredictedAngle = input.aimAngle;
       }
@@ -886,7 +1077,12 @@ export class Game {
       // Handle shop input first (it may close itself via Esc/B)
       if (this.shop.active) {
         const adaptedShopPlayer = this.adaptPlayerForShop(localPlayer);
-        const result = this.shop.handleInput((key) => this.input.isPressed(key), adaptedShopPlayer as any);
+        const result = this.shop.handleInput(
+          (key) => this.input.isPressed(key),
+          adaptedShopPlayer as any,
+          this.input.justClicked,
+          this.input.mousePos,
+        );
         if (result.closed) this.shop.active = false;
       }
       // Then check for open — guarded so the same KeyB press can't close + reopen
@@ -906,9 +1102,51 @@ export class Game {
     this.mpParticleSystem.update(dt);
   }
 
+  /** Feed the latest schema positions into the interpolation buffers */
+  private recordInterpolationSnapshots(): void {
+    if (!this.mpState) return;
+
+    const activeKeys = new Set<string>();
+
+    for (const [sessionId, ps] of this.mpState.players) {
+      // Local player is predicted every frame; dead players aren't drawn.
+      if (sessionId === this.mySessionId || !ps.alive) continue;
+      const key = `p:${sessionId}`;
+      activeKeys.add(key);
+      this.interpolator.push(key, ps.x, ps.y, ps.angle, this.mpTime);
+    }
+
+    for (const [zombieId, zs] of this.mpState.zombies) {
+      const key = `z:${zombieId}`;
+      activeKeys.add(key);
+      this.interpolator.push(key, zs.x, zs.y, zs.angle, this.mpTime);
+    }
+
+    this.interpolator.retain(activeKeys);
+  }
+
+  /** Build the draw view for a zombie, using its interpolated transform */
+  private interpolatedZombie(key: string, zs: ZombieView, renderTime: number): ZombieView {
+    const transform = this.interpolator.sample(`z:${key}`, renderTime);
+    if (!transform) return zs;
+    return {
+      x: transform.x,
+      y: transform.y,
+      angle: transform.angle,
+      size: zs.size,
+      color: zs.color,
+      health: zs.health,
+      maxHealth: zs.maxHealth,
+      hitFlashTimer: zs.hitFlashTimer,
+      spawnTimer: zs.spawnTimer,
+      spawnDuration: zs.spawnDuration,
+    };
+  }
+
   private drawMultiplayerPlaying(): void {
     if (!this.mpState) return;
     const { ctx } = this;
+    const renderTime = this.mpTime - this.MP_INTERP_DELAY;
 
     ctx.save();
     ctx.translate(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
@@ -923,9 +1161,9 @@ export class Game {
       this.multiplayerRenderer.drawProjectile(ctx, ps);
     }
 
-    // Draw zombies
+    // Draw zombies (interpolated)
     for (const [key, zs] of this.mpState.zombies) {
-      this.multiplayerRenderer.drawZombie(ctx, zs);
+      this.multiplayerRenderer.drawZombie(ctx, this.interpolatedZombie(key, zs, renderTime));
     }
 
     // Draw coins
@@ -937,11 +1175,23 @@ export class Game {
     // Draw particles
     this.mpParticleSystem.draw(ctx);
 
-    // Draw all players (skip dead ones)
+    // Draw all players (skip dead ones). The local player is already predicted
+    // every frame; remote players use their interpolated transform.
     for (const [sessionId, ps] of this.mpState.players) {
       if (!ps.alive) continue;
       const isLocal = sessionId === this.mySessionId;
-      this.multiplayerRenderer.drawPlayer(ctx, ps, isLocal);
+      if (isLocal) {
+        this.multiplayerRenderer.drawPlayer(ctx, ps, true);
+        continue;
+      }
+      const transform = this.interpolator.sample(`p:${sessionId}`, renderTime);
+      this.multiplayerRenderer.drawPlayer(
+        ctx,
+        transform
+          ? { x: transform.x, y: transform.y, angle: transform.angle, scale: ps.scale, color: ps.color, name: ps.name }
+          : ps,
+        false,
+      );
     }
 
     ctx.restore();
@@ -1109,7 +1359,12 @@ export class Game {
 
     // Shop input
     if (this.shop.active) {
-      const result = this.shop.handleInput((key) => this.input.isPressed(key), this.player);
+      const result = this.shop.handleInput(
+        (key) => this.input.isPressed(key),
+        this.player,
+        this.input.justClicked,
+        this.input.mousePos,
+      );
       if (result.closed) this.shop.active = false;
     }
 
@@ -1120,8 +1375,10 @@ export class Game {
       this.shop.buildItems();
     }
 
-    // Pause
-    if (!shopWasActive && !this.shop.active && (this.input.isPressed('Escape') || this.input.isPressed('KeyP'))) {
+    // Pause (TouchPause comes from the mobile pause button)
+    if (!shopWasActive && !this.shop.active &&
+        (this.input.isPressed('Escape') || this.input.isPressed('KeyP') || this.input.isPressed('TouchPause'))) {
+      this.prePauseState = GameState.Playing;
       this.state = GameState.Paused;
       return;
     }
@@ -1144,6 +1401,8 @@ export class Game {
         reloading: this.input.isPressed('KeyR'),
         switchToSlot: this.input.isPressed('Digit1') ? 0 : this.input.isPressed('Digit2') ? 1 : -1,
         sequence: 0,
+        predictedX: this.player.pos.x,
+        predictedY: this.player.pos.y,
       };
       this.player.updateFromInput(dt, playerInput);
 

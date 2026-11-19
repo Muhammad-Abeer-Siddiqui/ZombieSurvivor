@@ -1,4 +1,4 @@
-import { Player } from '@zombie-survivor/shared';
+import { Player, Vec2, vec2 } from '@zombie-survivor/shared';
 import { WEAPONS, WeaponId } from '@zombie-survivor/shared';
 import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
 import {
@@ -242,6 +242,8 @@ export class Shop {
   handleInput(
     isPressed: (key: string) => boolean,
     player: Player,
+    clicked: boolean = false,
+    mousePos: Vec2 = vec2(0, 0),
   ): { purchased: boolean; closed: boolean } {
     if (isPressed('ArrowUp') || isPressed('KeyW')) {
       this.selectedIndex = Math.max(0, this.selectedIndex - 1);
@@ -266,6 +268,41 @@ export class Shop {
     if (isPressed('Escape') || isPressed('KeyB')) {
       this.active = false;
       return { purchased: false, closed: true };
+    }
+
+    // Tap / click on an item row (buy) or the panel footer (close)
+    if (clicked) {
+      const panelW = 500;
+      const panelH = 480;
+      const px = CANVAS_WIDTH / 2 - panelW / 2;
+      const py = CANVAS_HEIGHT / 2 - panelH / 2;
+
+      // Close footer — bottom strip of the panel
+      if (mousePos.x >= px && mousePos.x <= px + panelW &&
+          mousePos.y >= py + panelH - 35 && mousePos.y <= py + panelH) {
+        this.active = false;
+        return { purchased: false, closed: true };
+      }
+
+      // Item rows (mirror draw(): startY = py + 80, itemH = 45)
+      const startY = py + 80;
+      const itemH = 45;
+      for (let i = 0; i < this.items.length; i++) {
+        const iy = startY + i * itemH;
+        if (mousePos.x >= px + 20 && mousePos.x <= px + panelW - 20 &&
+            mousePos.y >= iy && mousePos.y <= iy + itemH - 5) {
+          this.selectedIndex = i;
+          const item = this.items[i];
+          if (this.onPurchaseItem) {
+            this.onPurchaseItem(item.id);
+            return { purchased: true, closed: false };
+          }
+          if (item.action(player)) {
+            return { purchased: true, closed: false };
+          }
+          return { purchased: false, closed: false };
+        }
+      }
     }
 
     return { purchased: false, closed: false };

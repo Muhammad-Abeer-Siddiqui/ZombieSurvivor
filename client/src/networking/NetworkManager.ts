@@ -27,9 +27,32 @@ export class NetworkManager {
   /** Callback fired when room state changes (per-frame sync) */
   onStateChange: ((state: GameRoomState) => void) | null = null;
 
-  /** Server URL — set via VITE_SERVER_URL env var, or default to localhost:2567 for dev */
-  private static getServerUrl(): string {
-    return import.meta.env.VITE_SERVER_URL || 'http://localhost:2567';
+  /**
+   * Server URL — set via VITE_SERVER_URL env var, or derived from the page host
+   * on port 2567 for dev. Deriving the host means opening the dev site from a
+   * phone / another machine on the LAN reaches the machine serving the game
+   * rather than the device itself (which "localhost" would target).
+   */
+  static getServerUrl(): string {
+    const configured = import.meta.env.VITE_SERVER_URL;
+    if (configured) return configured;
+
+    const host = window.location.hostname || 'localhost';
+    const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
+    return `${protocol}//${host}:2567`;
+  }
+
+  /**
+   * Browser XHR failures reject with a raw ProgressEvent that has no `message`,
+   * which used to surface as "undefined" in the UI. Produce something useful.
+   */
+  static describeError(err: unknown): string {
+    const anyErr = err as any;
+    if (anyErr?.message) return anyErr.message;
+    if (anyErr?.data?.error) return anyErr.data.error;
+    if (anyErr?.statusMessage) return anyErr.statusMessage;
+    if (anyErr?.statusCode) return `server returned HTTP ${anyErr.statusCode}`;
+    return `cannot reach the game server at ${NetworkManager.getServerUrl()} — is "npm run dev:server" running?`;
   }
 
   constructor() {
@@ -92,7 +115,7 @@ export class NetworkManager {
       console.log(`[Network] Joined room ${this.room.roomId} as ${this.room.sessionId}`);
     } catch (err: any) {
       console.error('[Network] Failed to join room:', err);
-      this._connectionStatus = { connected: false, error: err.message || String(err) };
+      this._connectionStatus = { connected: false, error: NetworkManager.describeError(err) };
       this.onStatusChange?.(this._connectionStatus);
       throw err;
     }
@@ -108,7 +131,7 @@ export class NetworkManager {
       return roomId;
     } catch (err: any) {
       console.error('[Network] Failed to create room:', err);
-      this._connectionStatus = { connected: false, error: err.message || String(err) };
+      this._connectionStatus = { connected: false, error: NetworkManager.describeError(err) };
       this.onStatusChange?.(this._connectionStatus);
       throw err;
     }
@@ -122,7 +145,7 @@ export class NetworkManager {
       console.log(`[Network] Joined room ${roomId} as ${this.room.sessionId}`);
     } catch (err: any) {
       console.error('[Network] Failed to join room by ID:', err);
-      this._connectionStatus = { connected: false, error: err.message || String(err) };
+      this._connectionStatus = { connected: false, error: NetworkManager.describeError(err) };
       this.onStatusChange?.(this._connectionStatus);
       throw err;
     }
