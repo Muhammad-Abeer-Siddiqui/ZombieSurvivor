@@ -52,7 +52,12 @@ export class NetworkManager {
     if (anyErr?.data?.error) return anyErr.data.error;
     if (anyErr?.statusMessage) return anyErr.statusMessage;
     if (anyErr?.statusCode) return `server returned HTTP ${anyErr.statusCode}`;
-    return `cannot reach the game server at ${NetworkManager.getServerUrl()} — is "npm run dev:server" running?`;
+
+    const url = NetworkManager.getServerUrl();
+    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(url);
+    return isLocal
+      ? `cannot reach the game server at ${url} — is "npm run dev:server" running?`
+      : `cannot reach the game server at ${url} — the server may be offline or still starting`;
   }
 
   constructor() {
