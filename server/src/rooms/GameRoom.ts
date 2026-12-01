@@ -99,18 +99,23 @@ export class GameRoom extends Room<GameRoomState> {
       this.startGame();
     });
 
+    /** Tell one client whether their purchase was accepted (drives purchase audio). */
+    const replyPurchase = (client: Client, ok: boolean, itemId: string, type: 'weapon' | 'upgrade' | 'unknown'): void => {
+      client.send('shopResult', { ok, itemId, type });
+    };
+
     // Shop purchase handler
     this.onMessage('shopPurchase', (client: Client, itemId: string) => {
       const player = this.serverPlayers.get(client.sessionId);
-      if (!player || !player.alive) return;
+      if (!player || !player.alive) return replyPurchase(client, false, itemId, 'unknown');
 
       const item = this.shopItems.find(i => i.id === itemId);
-      if (!item) return;
+      if (!item) return replyPurchase(client, false, itemId, 'unknown');
 
-      if (player.money < item.cost) return;
+      if (player.money < item.cost) return replyPurchase(client, false, itemId, item.type);
 
       if (item.type === 'weapon') {
-        if (!player.addWeapon(itemId as any)) return;
+        if (!player.addWeapon(itemId as any)) return replyPurchase(client, false, itemId, item.type);
       } else {
         switch (itemId) {
           case 'speed_boost': player.speedBonus += SPEED_BOOST_AMOUNT; break;
@@ -124,10 +129,11 @@ export class GameRoom extends Room<GameRoomState> {
             player.shield += SHIELD_AMOUNT;
             player.maxShield += SHIELD_AMOUNT;
             break;
-          default: return;
+          default: return replyPurchase(client, false, itemId, 'unknown');
         }
       }
       player.money -= item.cost;
+      replyPurchase(client, true, itemId, item.type);
       // Changes propagate via next syncState
       console.log(`[Shop] ${client.sessionId} purchased ${itemId} for $${item.cost}`);
     });
@@ -193,6 +199,8 @@ export class GameRoom extends Room<GameRoomState> {
     this.walls = CollisionSystem.getWallRects(
       this.mapConfig.tiles, this.mapConfig.width, this.mapConfig.height,
     );
+    // Keep spawns out of walls (and off the map edge).
+    this.spawnSystem.setWalls(this.walls);
 
     this.state.status = 'playing';
     this.state.mapWidth = this.mapConfig.width;
@@ -296,7 +304,9 @@ export class GameRoom extends Room<GameRoomState> {
       queue.length = 0; // discard older inputs
       this.lastInputs.set(sessionId, input);
 
-      player.updateFromInput(dt, input);
+      // Walls are passed in so the authoritative move is swept, not
+      // teleported-then-corrected — fast players can't cross a wall.
+      player.updateFromInput(dt, input, this.walls);
     }
   }
 
@@ -365,10 +375,7 @@ export class GameRoom extends Room<GameRoomState> {
     const waveConfig = this.difficultySystem.getWaveConfig(currentWave);
 
     this.spawnSystem.registerZombies(this.serverZombies);
-    const newZombies = this.spawnSystem.update(
-      dt, playerPositions, waveConfig.availableTypes,
-      waveConfig.healthMultiplier, waveConfig.speedMultiplier,
-    );
+    const newZombies = this.spawnSystem.update(dt, playerPositions, waveConfig);
     if (newZombies.length > 0) {
       this.serverZombies.push(...newZombies);
     }

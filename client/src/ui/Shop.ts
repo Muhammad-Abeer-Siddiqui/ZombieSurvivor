@@ -24,6 +24,19 @@ interface ShopItem {
   action: (player: Player) => boolean;
 }
 
+/**
+ * Result of one input pass. `failed` means the player tried to buy something
+ * the shop refused (no money, already owned) — used for the error cue, and
+ * deliberately distinct from a plain click that changed nothing.
+ */
+export interface ShopResult {
+  purchased: boolean;
+  closed: boolean;
+  failed: boolean;
+  itemId?: string;
+  itemType?: 'weapon' | 'upgrade';
+}
+
 export class Shop {
   items: ShopItem[] = [];
   selectedIndex: number = 0;
@@ -244,7 +257,7 @@ export class Shop {
     player: Player,
     clicked: boolean = false,
     mousePos: Vec2 = vec2(0, 0),
-  ): { purchased: boolean; closed: boolean } {
+  ): ShopResult {
     if (isPressed('ArrowUp') || isPressed('KeyW')) {
       this.selectedIndex = Math.max(0, this.selectedIndex - 1);
     }
@@ -254,20 +267,21 @@ export class Shop {
 
     if (isPressed('Enter') || isPressed('Space')) {
       const item = this.items[this.selectedIndex];
-      // Multiplayer: send purchase request to server
+      // Multiplayer: send purchase request to server (confirmed later by it)
       if (this.onPurchaseItem) {
         this.onPurchaseItem(item.id);
-        return { purchased: true, closed: false };
+        return { purchased: true, closed: false, failed: false, itemId: item.id, itemType: item.type };
       }
       // Singleplayer: purchase directly
       if (item.action(player)) {
-        return { purchased: true, closed: false };
+        return { purchased: true, closed: false, failed: false, itemId: item.id, itemType: item.type };
       }
+      return { purchased: false, closed: false, failed: true, itemId: item.id, itemType: item.type };
     }
 
     if (isPressed('Escape') || isPressed('KeyB')) {
       this.active = false;
-      return { purchased: false, closed: true };
+      return { purchased: false, closed: true, failed: false };
     }
 
     // Tap / click on an item row (buy) or the panel footer (close)
@@ -281,7 +295,7 @@ export class Shop {
       if (mousePos.x >= px && mousePos.x <= px + panelW &&
           mousePos.y >= py + panelH - 35 && mousePos.y <= py + panelH) {
         this.active = false;
-        return { purchased: false, closed: true };
+        return { purchased: false, closed: true, failed: false };
       }
 
       // Item rows (mirror draw(): startY = py + 80, itemH = 45)
@@ -295,17 +309,17 @@ export class Shop {
           const item = this.items[i];
           if (this.onPurchaseItem) {
             this.onPurchaseItem(item.id);
-            return { purchased: true, closed: false };
+            return { purchased: true, closed: false, failed: false, itemId: item.id, itemType: item.type };
           }
           if (item.action(player)) {
-            return { purchased: true, closed: false };
+            return { purchased: true, closed: false, failed: false, itemId: item.id, itemType: item.type };
           }
-          return { purchased: false, closed: false };
+          return { purchased: false, closed: false, failed: true, itemId: item.id, itemType: item.type };
         }
       }
     }
 
-    return { purchased: false, closed: false };
+    return { purchased: false, closed: false, failed: false };
   }
 
   canAfford(cost: number, player: Player): boolean {

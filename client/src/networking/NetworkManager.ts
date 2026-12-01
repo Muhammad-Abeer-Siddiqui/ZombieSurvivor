@@ -1,6 +1,13 @@
 import { Client, Room } from 'colyseus.js';
 import { GameRoomState, PlayerInput } from '@zombie-survivor/shared';
 
+/** Authoritative answer to a shop purchase request */
+export interface ShopResult {
+  ok: boolean;
+  itemId: string;
+  type: 'weapon' | 'upgrade' | 'unknown';
+}
+
 /** Callback fired when the connection/room state changes */
 export interface ConnectionStatus {
   connected: boolean;
@@ -26,6 +33,9 @@ export class NetworkManager {
 
   /** Callback fired when room state changes (per-frame sync) */
   onStateChange: ((state: GameRoomState) => void) | null = null;
+
+  /** Callback fired when the server confirms or rejects a shop purchase */
+  onShopResult: ((result: ShopResult) => void) | null = null;
 
   /**
    * Server URL — set via VITE_SERVER_URL env var, or derived from the page host
@@ -99,6 +109,11 @@ export class NetworkManager {
     // Listen for state changes
     this.room.onStateChange((state: GameRoomState) => {
       this.onStateChange?.(state);
+    });
+
+    // Server-confirmed shop purchases (the client never assumes success)
+    this.room.onMessage('shopResult', (result: ShopResult) => {
+      this.onShopResult?.(result);
     });
 
     // Listen for errors

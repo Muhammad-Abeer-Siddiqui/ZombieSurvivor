@@ -3,7 +3,7 @@ import { CANVAS_WIDTH, CANVAS_HEIGHT, COLORS } from '../utils/constants';
 
 export class MainMenu {
   selectedOption: number = 0;
-  private readonly options = ['Start Game', 'Multiplayer'];
+  private readonly options = ['Start Game', 'Multiplayer', 'Audio Settings'];
 
   draw(ctx: CanvasRenderingContext2D): void {
     // Background
@@ -88,6 +88,7 @@ export class MainMenu {
     if (isPressed('Enter') || isPressed('Space')) {
       if (this.selectedOption === 0) return 'start';
       if (this.selectedOption === 1) return 'multiplayer';
+      if (this.selectedOption === 2) return 'audio';
     }
 
     // Tap / click directly on an option
@@ -100,6 +101,7 @@ export class MainMenu {
           this.selectedOption = i;
           if (this.selectedOption === 0) return 'start';
           if (this.selectedOption === 1) return 'multiplayer';
+          if (this.selectedOption === 2) return 'audio';
         }
       }
     }

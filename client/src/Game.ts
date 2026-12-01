@@ -1,7 +1,7 @@
 import { Input } from './Input';
 import { Camera } from './Camera';
 import {
-  Player, PlayerInput,
+  Player, PlayerInput, Vec2,
   Projectile, Zombie, CoinPickup,
   CollisionSystem, AABB,
   SpawnSystem, DifficultySystem,
@@ -17,6 +17,8 @@ import { Shop } from './ui/Shop';
 import { MainMenu } from './ui/MainMenu';
 import { GameOverScreen } from './ui/GameOverScreen';
 import { MapSelect } from './ui/MapSelect';
+import { AudioSettingsPanel } from './ui/AudioSettingsPanel';
+import { AudioManager } from './audio/AudioManager';
 import { WaveAnnouncement } from './ui/WaveAnnouncement';
 import { TouchUI } from './ui/TouchUI';
 import { GAME_BUTTONS, SHOP_BUTTONS, PAUSE_BUTTONS } from './input/touchLayout';
@@ -40,6 +42,7 @@ enum GameState {
   GameOver,
   MultiplayerLobby,
   MultiplayerPlaying,
+  AudioSettings,
 }
 
 export class Game {
@@ -79,6 +82,27 @@ export class Game {
   private mapSelect: MapSelect;
   private waveAnnouncement: WaveAnnouncement;
   private touchUI: TouchUI;
+  private audioSettingsPanel: AudioSettingsPanel;
+
+  // ================= Audio =================
+  private audio: AudioManager;
+  /** Last music scene we handed to the audio manager, so state changes only switch once */
+  private lastMusicState: GameState | null = null;
+  /** Single-player weapon audio edge detection */
+  private lastWeaponIndex: number = -1;
+  private lastReloading: boolean = false;
+  private footstepTimer: number = 0;
+  private ambientTimer: number = 4;
+  /** Multiplayer audio edge detection (schema is 30Hz, so compare snapshots) */
+  private mpLastHealth: number = -1;
+  private mpLastAlive: boolean = true;
+  private mpLastAmmo: number = -1;
+  private mpLastWeaponIndex: number = -1;
+  private mpLastReloading: boolean = false;
+  private mpEmptyTimer: number = 0;
+  private mpSeenProjectiles: Set<string> = new Set();
+  private mpPrevZombieHealth: Map<string, number> = new Map();
+  private mpPrevCoinPos: Map<string, { x: number; y: number }> = new Map();
 
   // Multiplayer
   private networkManager: NetworkManager;
@@ -121,6 +145,15 @@ export class Game {
   private state: GameState = GameState.Menu;
   /** Where the game was before pausing (Playing or MultiplayerPlaying) so resume returns correctly */
   private prePauseState: GameState = GameState.Playing;
+  /** Screen the audio settings panel returns to (main menu, or the pause overlay) */
+  private audioSettingsReturnState: GameState = GameState.Menu;
+
+  /** Pause-overlay menu rows — shared by drawing and hit-testing */
+  private static readonly PAUSE_MENU = [
+    { action: 'resume', label: 'RESUME', y: 330 },
+    { action: 'audio', label: 'AUDIO SETTINGS', y: 396 },
+    { action: 'quit', label: 'QUIT TO MENU', y: 462 },
+  ] as const;
   private waveTimer: number = 0;
   private gameTime: number = 0;
   private lastTime: number = 0;
@@ -148,6 +181,12 @@ export class Game {
     this.mapSelect = new MapSelect();
     this.waveAnnouncement = new WaveAnnouncement();
     this.touchUI = new TouchUI();
+
+    // Audio — created up front so settings load immediately; the AudioContext
+    // itself is only unlocked by the player's first click/keypress.
+    this.audio = new AudioManager();
+    this.audioSettingsPanel = new AudioSettingsPanel();
+    this.audio.setMusicScene('menu');
 
     // Multiplayer
     this.networkManager = new NetworkManager();
@@ -182,6 +221,18 @@ export class Game {
         this.mpPredictedX = 0;
         this.mpPredictedY = 0;
         this.mpPredictedAngle = 0;
+
+        // Reset multiplayer audio edge-detection
+        this.mpLastHealth = -1;
+        this.mpLastAlive = true;
+        this.mpLastAmmo = -1;
+        this.mpLastWeaponIndex = -1;
+        this.mpLastReloading = false;
+        this.mpEmptyTimer = 0;
+        this.mpSeenProjectiles.clear();
+        this.mpPrevZombieHealth.clear();
+        this.mpPrevCoinPos.clear();
+        this.footstepTimer = 0;
       }
 
       // Game over in multiplayer
@@ -193,6 +244,16 @@ export class Game {
       if (this.state === GameState.MultiplayerPlaying && state.wave > this.mpLastWave) {
         this.mpLastWave = state.wave;
         this.waveAnnouncement.show(state.wave);
+        this.audio.play('waveStart');
+      }
+    };
+
+    // Server-confirmed shop purchase — the only source of truth in multiplayer
+    this.networkManager.onShopResult = (result) => {
+      if (result.ok) {
+        this.audio.play(result.type === 'upgrade' ? 'purchaseUpgrade' : 'purchase');
+      } else {
+        this.audio.play('denied');
       }
     };
 
@@ -211,6 +272,7 @@ export class Game {
       this.player.setWave(wave);
       this.waveAnnouncement.show(wave);
       this.difficultySystem.currentWave = wave;
+      this.audio.play('waveStart');
     };
     this.spawnSystem.onWaveComplete = () => {
       this.waveTimer = WAVE_DURATION;
@@ -253,6 +315,7 @@ export class Game {
   private update(dt: number): void {
     this.camera.update(dt);
     this.updateTouchContext();
+    this.syncMusicScene();
 
     switch (this.state) {
       case GameState.Menu: this.updateMenu(); break;
@@ -263,6 +326,34 @@ export class Game {
       case GameState.GameOver: this.updateGameOver(); break;
       case GameState.MultiplayerLobby: this.updateMultiplayerLobby(); break;
       case GameState.MultiplayerPlaying: this.updateMultiplayerPlaying(dt); break;
+      case GameState.AudioSettings: this.updateAudioSettings(); break;
+    }
+  }
+
+  /** Keep background music in step with the current screen (runs once per state change) */
+  private syncMusicScene(): void {
+    if (this.state === this.lastMusicState) return;
+    this.lastMusicState = this.state;
+    switch (this.state) {
+      case GameState.Playing:
+      case GameState.MultiplayerPlaying:
+        this.audio.setMusicScene('game');
+        break;
+      case GameState.GameOver:
+        this.audio.setMusicScene('gameover');
+        break;
+      case GameState.Paused:
+        this.audio.pauseMusic();
+        break;
+      case GameState.AudioSettings:
+        // Opened from the pause overlay: keep the game's music paused, don't
+        // jump to menu music behind a frozen match.
+        if (this.audioSettingsReturnState === GameState.Paused) this.audio.pauseMusic();
+        else this.audio.setMusicScene('menu');
+        break;
+      default:
+        this.audio.setMusicScene('menu');
+        break;
     }
   }
 
@@ -321,6 +412,7 @@ export class Game {
         break;
       case GameState.MultiplayerLobby: this.drawMultiplayerLobby(); break;
       case GameState.MultiplayerPlaying: this.drawMultiplayerPlaying(); break;
+      case GameState.AudioSettings: this.audioSettingsPanel.draw(ctx, this.audio); break;
     }
 
     // Mobile touch overlay — drawn last so buttons sit above everything
@@ -335,15 +427,22 @@ export class Game {
   // ============ Menu ============
 
   private updateMenu(): void {
+    const previousOption = this.mainMenu.selectedOption;
     const result = this.mainMenu.handleInput(
       (key) => this.input.isPressed(key),
       this.input.justClicked,
       this.input.mousePos,
     );
+    if (this.mainMenu.selectedOption !== previousOption) this.audio.play('uiSelect');
+
     if (result === 'start') {
+      this.audio.play('uiClick');
       this.mapSelect.reset();
       this.state = GameState.MapSelect;
+    } else if (result === 'audio') {
+      this.openAudioSettings(GameState.Menu);
     } else if (result === 'multiplayer') {
+      this.audio.play('uiClick');
       // Reset room UI state
       this.mpMenuMode = 'create';
       this.mpPlayerName = '';
@@ -364,25 +463,83 @@ export class Game {
       this.input.justClicked,
       this.input.mousePos,
     );
-    if (selected) this.initGame(selected);
-    if (this.input.isPressed('Escape')) this.state = GameState.Menu;
+    if (selected) {
+      this.audio.play('uiClick');
+      this.initGame(selected);
+    }
+    if (this.input.isPressed('Escape')) {
+      this.audio.play('uiClose');
+      this.state = GameState.Menu;
+    }
+  }
+
+  // ============ Audio settings ============
+
+  /** Open the audio settings panel over the current screen and remember where to return */
+  private openAudioSettings(returnState: GameState): void {
+    this.audio.play('uiOpen');
+    this.audioSettingsReturnState = returnState;
+    this.audioSettingsPanel.open();
+    this.state = GameState.AudioSettings;
+  }
+
+  private updateAudioSettings(): void {
+    if (this.audioSettingsPanel.update(this.input, this.audio)) {
+      this.state = this.audioSettingsReturnState;
+    }
   }
 
   // ============ Paused ============
 
   private updatePaused(): void {
     if (this.input.isPressed('Escape') || this.input.isPressed('KeyP')) {
+      this.audio.play('resume');
       this.state = this.prePauseState;
+      return;
     }
     if (this.input.isPressed('KeyQ')) {
-      // Quitting a multiplayer match also disconnects from the room
-      if (this.prePauseState === GameState.MultiplayerPlaying) {
-        this.networkManager.dispose();
-        this.mpState = null;
-        this.mpLastWave = 0;
-      }
-      this.state = GameState.Menu;
+      this.pauseMenuAction('quit');
+      return;
     }
+    // Escape no longer has to be the only way to reach the sound settings.
+    if (this.input.isPressed('KeyA')) {
+      this.openAudioSettings(GameState.Paused);
+      return;
+    }
+
+    // Clickable rows (touch uses the on-screen buttons drawn by TouchUI)
+    if (this.input.justClicked && !this.input.touchActive) {
+      const mx = this.input.mousePos.x;
+      const my = this.input.mousePos.y;
+      if (mx >= CANVAS_WIDTH / 2 - 150 && mx <= CANVAS_WIDTH / 2 + 150) {
+        for (const row of Game.PAUSE_MENU) {
+          if (my >= row.y && my <= row.y + 52) {
+            this.pauseMenuAction(row.action);
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  private pauseMenuAction(action: 'resume' | 'audio' | 'quit'): void {
+    if (action === 'resume') {
+      this.audio.play('resume');
+      this.state = this.prePauseState;
+      return;
+    }
+    if (action === 'audio') {
+      this.openAudioSettings(GameState.Paused);
+      return;
+    }
+    this.audio.play('uiClick');
+    // Quitting a multiplayer match also disconnects from the room
+    if (this.prePauseState === GameState.MultiplayerPlaying) {
+      this.networkManager.dispose();
+      this.mpState = null;
+      this.mpLastWave = 0;
+    }
+    this.state = GameState.Menu;
   }
 
   private drawPauseOverlay(): void {
@@ -392,14 +549,29 @@ export class Game {
     ctx.fillStyle = COLORS.uiText;
     ctx.font = 'bold 48px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('PAUSED', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 20);
-    if (!this.input.touchActive) {
-      // On touch devices the Resume/Quit buttons are drawn by TouchUI instead
-      ctx.fillStyle = '#888';
-      ctx.font = '16px monospace';
-      ctx.fillText('Press ESC or P to resume', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 30);
-      ctx.fillText('Press Q to quit to menu', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 60);
+    ctx.fillText('PAUSED', CANVAS_WIDTH / 2, 280);
+
+    if (this.input.touchActive) {
+      // TouchUI draws the tappable versions of these rows
+      return;
     }
+
+    const hovered = this.input.mousePos.y;
+    for (const row of Game.PAUSE_MENU) {
+      const isHover = hovered >= row.y && hovered <= row.y + 52;
+      ctx.fillStyle = isHover ? COLORS.uiButtonHover : COLORS.uiButton;
+      ctx.fillRect(CANVAS_WIDTH / 2 - 150, row.y, 300, 52);
+      ctx.strokeStyle = isHover ? COLORS.uiAccent : COLORS.uiBorder;
+      ctx.lineWidth = isHover ? 2 : 1;
+      ctx.strokeRect(CANVAS_WIDTH / 2 - 150, row.y, 300, 52);
+      ctx.fillStyle = isHover ? COLORS.uiAccent : COLORS.uiText;
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText(row.label, CANVAS_WIDTH / 2, row.y + 33);
+    }
+
+    ctx.fillStyle = '#888';
+    ctx.font = '16px monospace';
+    ctx.fillText('ESC / P resume  |  A audio settings  |  Q quit to menu', CANVAS_WIDTH / 2, 560);
   }
 
   // ============ Game Over ============
@@ -414,6 +586,7 @@ export class Game {
         const mx = this.input.mousePos.x;
         const my = this.input.mousePos.y;
         if (mx >= cx - 140 && mx <= cx + 140 && my >= btnY && my <= btnY + 50) {
+          this.audio.play('uiClick');
           this.networkManager.dispose();
           this.mpState = null;
           this.mpLastWave = 0;
@@ -428,7 +601,10 @@ export class Game {
       this.input.justClicked,
       this.input.mousePos,
     );
-    if (result === 'menu') { this.state = GameState.Menu; }
+    if (result === 'menu') {
+      this.audio.play('uiClick');
+      this.state = GameState.Menu;
+    }
   }
 
   // ============ Multiplayer Room Menu ============
@@ -541,9 +717,14 @@ export class Game {
   private updateMultiplayerMenu(): void {
     const cx = CANVAS_WIDTH / 2;
 
-    if (this.input.isPressed('Escape')) {
+    if (this.input.isPressed('Escape') && !this.input.textMode) {
+      this.audio.play('uiClose');
       this.input.stopTextCapture();
       this.state = GameState.Menu;
+      return;
+    }
+    if (this.input.isPressed('Escape')) {
+      this.input.stopTextCapture();
       return;
     }
 
@@ -569,12 +750,14 @@ export class Game {
       // Tab clicks
       if (my >= tabY && my <= tabY + tabH) {
         if (mx >= createTabX && mx <= createTabX + tabW) {
+          this.audio.play('uiClick');
           this.mpMenuMode = 'create';
           this.mpActiveTextField = 'none';
           this.input.stopTextCapture();
           return;
         }
         if (mx >= joinTabX && mx <= joinTabX + tabW) {
+          this.audio.play('uiClick');
           this.mpMenuMode = 'join';
           this.mpActiveTextField = 'none';
           this.input.stopTextCapture();
@@ -611,6 +794,7 @@ export class Game {
       // Button click
       const btnY = this.mpMenuMode === 'join' ? 430 : 370;
       if (mx >= cx - 130 && mx <= cx + 130 && my >= btnY && my <= btnY + 50) {
+        this.audio.play('uiClick');
         this.input.stopTextCapture();
         this.connectMultiplayer();
         return;
@@ -751,6 +935,7 @@ export class Game {
 
   private updateMultiplayerLobby(): void {
     if (this.input.isPressed('Escape')) {
+      this.audio.play('uiClose');
       this.networkManager.dispose();
       this.mpConnecting = false;
       this.setInviteRoomInUrl(null);
@@ -764,6 +949,7 @@ export class Game {
       const mx = this.input.mousePos.x;
       const my = this.input.mousePos.y;
       if (mx >= cx - 130 && mx <= cx + 130 && my >= 202 && my <= 236) {
+        this.audio.play('uiClick');
         this.copyInviteLink();
       }
     }
@@ -778,6 +964,7 @@ export class Game {
         const mx = this.input.mousePos.x;
         const my = this.input.mousePos.y;
         if (mx >= cx - 130 && mx <= cx + 130 && my >= btnY && my <= btnY + 50) {
+          this.audio.play('uiClick');
           this.networkManager.sendReady();
           this.networkManager.getRoom()?.send('startGame', {});
           this.connectionMessage = 'Starting game...';
@@ -786,6 +973,7 @@ export class Game {
 
       // ENTER also triggers start
       if (this.input.isPressed('Enter') && this.mpState.status !== 'playing') {
+        this.audio.play('uiClick');
         this.networkManager.sendReady();
         this.networkManager.getRoom()?.send('startGame', {});
         this.connectionMessage = 'Starting game...';
@@ -887,6 +1075,7 @@ export class Game {
 
     // Mobile pause button → pause overlay (Escape would disconnect in MP)
     if (this.input.isPressed('TouchPause')) {
+      this.audio.play('pause');
       this.prePauseState = GameState.MultiplayerPlaying;
       this.state = GameState.Paused;
       return;
@@ -894,6 +1083,7 @@ export class Game {
 
     // Press Escape to disconnect and return to menu
     if (this.input.isPressed('Escape')) {
+      this.audio.play('uiClose');
       this.networkManager.dispose();
       this.interpolator.clear();
       this.setInviteRoomInUrl(null);
@@ -911,6 +1101,20 @@ export class Game {
 
     // Find local player in state
     const localPlayer = this.mpState.players.get(this.mySessionId);
+
+    // Health and life-state cues come from the authoritative snapshot, so they
+    // fire once per real change instead of once per prediction frame.
+    if (localPlayer) {
+      if (this.mpLastHealth >= 0 && localPlayer.health < this.mpLastHealth) {
+        this.audio.play('playerHurt');
+      }
+      this.mpLastHealth = localPlayer.health;
+      if (this.mpLastAlive && !localPlayer.alive) {
+        this.audio.play('playerDeath');
+      }
+      this.mpLastAlive = localPlayer.alive;
+    }
+
     if (localPlayer && localPlayer.alive) {
       // Initialize predicted position from Schema on first frame
       if (this.mpPredictedX === 0 && this.mpPredictedY === 0) {
@@ -931,16 +1135,20 @@ export class Game {
       if (input.sprinting && localPlayer.sprintTimer > 0) {
         moveSpeed *= 1.6; // match server's sprintSpeedMultiplier
       }
-      this.mpPredictedX += input.moveX * moveSpeed * dt;
-      this.mpPredictedY += input.moveY * moveSpeed * dt;
+      // Same swept wall solver the server uses, so prediction and the
+      // authoritative position agree even at high speed upgrades.
+      const predEntity = { pos: { x: this.mpPredictedX, y: this.mpPredictedY }, size: PLAYER_SIZE };
+      CollisionSystem.moveWithCollision(
+        predEntity,
+        input.moveX * moveSpeed * dt,
+        input.moveY * moveSpeed * dt,
+        this.walls,
+      );
+      this.mpPredictedX = predEntity.pos.x;
+      this.mpPredictedY = predEntity.pos.y;
       if (input.aimAngle !== undefined) {
         this.mpPredictedAngle = input.aimAngle;
       }
-      // Apply wall collision to predicted position
-      const predEntity = { pos: { x: this.mpPredictedX, y: this.mpPredictedY }, size: PLAYER_SIZE };
-      CollisionSystem.resolveWallCollision(predEntity as any, this.walls);
-      this.mpPredictedX = predEntity.pos.x;
-      this.mpPredictedY = predEntity.pos.y;
 
       // Player vs player repulsion — push local player away from others
       for (const [sid, ps] of this.mpState.players) {
@@ -984,6 +1192,27 @@ export class Game {
       localPlayer.y = this.mpPredictedY;
       localPlayer.angle = this.mpPredictedAngle;
 
+      // === Weapon audio (local player) ===
+      // A shot is confirmed by the server decrementing the magazine, so the
+      // sound matches the real fire rate and never plays for a rejected shot.
+      if (this.mpLastWeaponIndex !== -1 && this.mpLastWeaponIndex !== localPlayer.weaponIndex) {
+        this.audio.play('weaponSwitch');
+      }
+      this.mpLastWeaponIndex = localPlayer.weaponIndex;
+      if (this.mpLastAmmo >= 0 && localPlayer.weaponAmmo < this.mpLastAmmo) {
+        this.audio.weaponShotByName(localPlayer.weaponName);
+      }
+      this.mpLastAmmo = localPlayer.weaponAmmo;
+      if (localPlayer.weaponReloading !== this.mpLastReloading) {
+        this.audio.play(localPlayer.weaponReloading ? 'reloadStart' : 'reloadEnd');
+        this.mpLastReloading = localPlayer.weaponReloading;
+      }
+      this.mpEmptyTimer -= dt;
+      if (input.shooting && localPlayer.weaponAmmo <= 0 && !localPlayer.weaponReloading && this.mpEmptyTimer <= 0) {
+        this.mpEmptyTimer = 0.4;
+        this.audio.play('empty');
+      }
+
       // Throttle input sending to match server rate (send at 30Hz)
       this.mpInputTimer -= dt;
       if (this.mpInputTimer <= 0) {
@@ -1020,6 +1249,11 @@ export class Game {
           this.mpPredictedAngle,
         );
       }
+
+      this.updateFootsteps(
+        dt, moveDir,
+        this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight'),
+      );
     } else {
       // Dead or spectator: follow first alive player
       let foundAlive = false;
@@ -1042,17 +1276,26 @@ export class Game {
       if (!currentZombieKeys.has(key)) {
         const data = this.mpZombieData.get(key);
         if (data) {
+          this.audio.play('zombieDeath');
           this.mpParticleSystem.bloodSplat(data.x, data.y, 1.5);
           this.mpParticleSystem.bloodDecal(data.x, data.y, 1.5);
           this.mpParticleSystem.deathExplosion(data.x, data.y, data.color);
         }
       }
     }
-    // Store current zombie data for next frame's death detection
+    // Store current zombie data for next frame's death detection, and compare
+    // health against the previous snapshot for hit cues (any player's bullets).
     this.mpZombieData.clear();
+    const nextZombieHealth = new Map<string, number>();
     for (const [key, zs] of this.mpState.zombies) {
       this.mpZombieData.set(key, { x: zs.x, y: zs.y, color: zs.color });
+      nextZombieHealth.set(key, zs.health);
+      const prevHealth = this.mpPrevZombieHealth.get(key);
+      if (prevHealth !== undefined && zs.health < prevHealth) {
+        this.audio.play('zombieHit');
+      }
     }
+    this.mpPrevZombieHealth = nextZombieHealth;
     this.prevMpZombieKeys = currentZombieKeys;
 
     // Update coin bob phases
@@ -1065,6 +1308,40 @@ export class Game {
       if (!this.mpState.coins.has(key)) {
         this.coinBobPhases.delete(key);
       }
+    }
+
+    // === Coin pickup audio ===
+    // The schema never says who collected a coin, so treat a coin vanishing
+    // right next to us as ours. Only that client hears the pickup.
+    const nextCoinPos = new Map<string, { x: number; y: number }>();
+    for (const [key, cs] of this.mpState.coins) {
+      nextCoinPos.set(key, { x: cs.x, y: cs.y });
+    }
+    for (const [key, pos] of this.mpPrevCoinPos) {
+      if (nextCoinPos.has(key)) continue;
+      const dx = pos.x - this.mpPredictedX;
+      const dy = pos.y - this.mpPredictedY;
+      if (dx * dx + dy * dy < 60 * 60) this.audio.play('coin');
+    }
+    this.mpPrevCoinPos = nextCoinPos;
+
+    // === Remote gunshots ===
+    // Each weapon fires a uniquely coloured projectile, so a newly seen
+    // projectile owned by another player is a gunshot we should hear.
+    const nextProjectiles = new Set<string>();
+    const newRemoteShots = new Map<string, { color: string; x: number; y: number }>();
+    for (const [key, ps] of this.mpState.projectiles) {
+      nextProjectiles.add(key);
+      if (ps.ownerId && ps.ownerId !== this.mySessionId &&
+          !this.mpSeenProjectiles.has(key) && !newRemoteShots.has(ps.ownerId)) {
+        newRemoteShots.set(ps.ownerId, { color: ps.color, x: ps.x, y: ps.y });
+      }
+    }
+    this.mpSeenProjectiles = nextProjectiles;
+    for (const shot of newRemoteShots.values()) {
+      const dx = shot.x - this.mpPredictedX;
+      const dy = shot.y - this.mpPredictedY;
+      this.audio.remoteShot(shot.color, Math.sqrt(dx * dx + dy * dy));
     }
 
     // Wave announcement timer
@@ -1083,12 +1360,18 @@ export class Game {
           this.input.justClicked,
           this.input.mousePos,
         );
-        if (result.closed) this.shop.active = false;
+        // Purchase cues come from the server's shopResult message, not from
+        // this call — the client can't know whether it was accepted.
+        if (result.closed) {
+          this.shop.active = false;
+          this.audio.play('uiClose');
+        }
       }
       // Then check for open — guarded so the same KeyB press can't close + reopen
       if (!this.shop.active && this.input.isPressed('KeyB') && !shopWasActive) {
         this.shop.active = true;
         this.shop.selectedIndex = 0;
+        this.audio.play('uiOpen');
         this.shop.onPurchaseItem = (itemId: string) => {
           this.networkManager.getRoom()?.send('shopPurchase', itemId);
         };
@@ -1365,7 +1648,15 @@ export class Game {
         this.input.justClicked,
         this.input.mousePos,
       );
-      if (result.closed) this.shop.active = false;
+      if (result.purchased) {
+        this.audio.play(result.itemType === 'upgrade' ? 'purchaseUpgrade' : 'purchase');
+      } else if (result.failed) {
+        this.audio.play('denied');
+      }
+      if (result.closed) {
+        this.shop.active = false;
+        this.audio.play('uiClose');
+      }
     }
 
     // Open shop — guarded so the same KeyB press can't close + reopen
@@ -1373,11 +1664,13 @@ export class Game {
       this.shop.active = true;
       this.shop.selectedIndex = 0;
       this.shop.buildItems();
+      this.audio.play('uiOpen');
     }
 
     // Pause (TouchPause comes from the mobile pause button)
     if (!shopWasActive && !this.shop.active &&
         (this.input.isPressed('Escape') || this.input.isPressed('KeyP') || this.input.isPressed('TouchPause'))) {
+      this.audio.play('pause');
       this.prePauseState = GameState.Playing;
       this.state = GameState.Paused;
       return;
@@ -1404,7 +1697,7 @@ export class Game {
         predictedX: this.player.pos.x,
         predictedY: this.player.pos.y,
       };
-      this.player.updateFromInput(dt, playerInput);
+      this.player.updateFromInput(dt, playerInput, this.walls);
 
       // Speed lines
       if (moveDir.x !== 0 || moveDir.y !== 0) {
@@ -1422,16 +1715,24 @@ export class Game {
         );
       }
 
-      // Shooting
+      // Shooting — sound only when a shot actually leaves the barrel, so
+      // holding the button during cooldown / an empty mag stays quiet.
+      const weaponBeforeShot = this.player.currentWeapon;
       const newProjectiles = this.player.tryShoot(this.input.mouseDown);
       if (newProjectiles.length > 0) {
+        this.audio.weaponShot(weaponBeforeShot.config.id);
         this.projectiles.push(...newProjectiles);
         this.particleSystem.muzzleFlash(
           this.player.pos.x + Math.cos(this.player.angle) * this.player.size * 1.5,
           this.player.pos.y + Math.sin(this.player.angle) * this.player.size * 1.5,
           this.player.angle,
         );
+      } else if (this.input.mouseDown && weaponBeforeShot.currentAmmo <= 0 && !weaponBeforeShot.isReloading) {
+        this.audio.play('empty');
       }
+
+      this.updateWeaponAudioState();
+      this.updateFootsteps(dt, moveDir, this.player.isSprinting);
     }
 
     // Camera
@@ -1463,7 +1764,9 @@ export class Game {
             continue;
           }
           if (this.player.invincibleTimer <= 0) {
+            this.audio.play('zombieAttack');
             this.player.takeDamage(event.damage);
+            this.audio.play('playerHurt');
             if (this.player.alive) {
               this.player.knockbackX = event.knockbackX;
               this.player.knockbackY = event.knockbackY;
@@ -1478,11 +1781,11 @@ export class Game {
     this.spawnSystem.registerZombies(this.zombies);
     const currentWave = this.difficultySystem.currentWave || 1;
     const waveConfig = this.difficultySystem.getWaveConfig(currentWave);
-    const newZombies = this.spawnSystem.update(
-      dt, [this.player.pos], waveConfig.availableTypes,
-      waveConfig.healthMultiplier, waveConfig.speedMultiplier,
-    );
-    if (newZombies.length > 0) this.zombies.push(...newZombies);
+    const newZombies = this.spawnSystem.update(dt, [this.player.pos], waveConfig);
+    if (newZombies.length > 0) {
+      this.zombies.push(...newZombies);
+      this.audio.play('zombieSpawn');
+    }
 
     // Wave timer
     if (!this.spawnSystem.waveActive && !this.spawnSystem.waveCooldown) {
@@ -1497,9 +1800,13 @@ export class Game {
       this.wallHits.set(key, (this.wallHits.get(key) || 0) + 1);
     }
 
-    // Projectile vs zombie
-    const killed = CollisionSystem.processProjectileHits(this.projectiles, this.zombies);
+    // Projectile vs zombie — the callback fires for every connecting hit
+    // (kills included, but those get the death cue instead of the hit cue).
+    const killed = CollisionSystem.processProjectileHits(this.projectiles, this.zombies, (z) => {
+      if (z.alive) this.audio.play('zombieHit');
+    });
     for (const z of killed) {
+      this.audio.play('zombieDeath');
       this.player.kills++;
       this.coinPickups.push(new CoinPickup(z.pos.x, z.pos.y, z.moneyValue));
       this.particleSystem.bloodSplat(z.pos.x, z.pos.y, 1.5);
@@ -1528,6 +1835,7 @@ export class Game {
         coin.applyMagnet(dt, this.player.pos);
         if (coin.canCollect(this.player.pos, this.player.size)) {
           this.player.addMoney(coin.value);
+          this.audio.play('coin');
           coin.alive = false;
           this.floatingTexts.push({
             text: `+${coin.value}`,
@@ -1550,8 +1858,45 @@ export class Game {
     this.particleSystem.update(dt);
     this.waveAnnouncement.update(dt);
 
+    // Occasional distant groan so a quiet lull still feels infested
+    this.ambientTimer -= dt;
+    if (this.ambientTimer <= 0) {
+      this.ambientTimer = 4 + Math.random() * 6;
+      if (this.zombies.length > 0) this.audio.play('zombieGroan');
+    }
+
     // Player death
-    if (!this.player.alive) this.state = GameState.GameOver;
+    if (!this.player.alive) {
+      this.audio.play('playerDeath');
+      this.state = GameState.GameOver;
+    }
+  }
+
+  /** Weapon switch / reload cues, detected by comparing this frame to the last */
+  private updateWeaponAudioState(): void {
+    if (this.lastWeaponIndex !== -1 && this.lastWeaponIndex !== this.player.currentWeaponIndex) {
+      this.audio.play('weaponSwitch');
+    }
+    this.lastWeaponIndex = this.player.currentWeaponIndex;
+
+    const reloading = this.player.currentWeapon.isReloading;
+    if (reloading !== this.lastReloading) {
+      this.audio.play(reloading ? 'reloadStart' : 'reloadEnd');
+      this.lastReloading = reloading;
+    }
+  }
+
+  /** Footsteps only while actually walking; faster cadence when sprinting */
+  private updateFootsteps(dt: number, dir: Vec2, sprinting: boolean): void {
+    const moving = (dir.x !== 0 || dir.y !== 0) && !this.shop.active;
+    if (!moving) {
+      this.footstepTimer = 0;
+      return;
+    }
+    this.footstepTimer -= dt;
+    if (this.footstepTimer > 0) return;
+    this.footstepTimer = sprinting ? 0.3 : 0.45;
+    this.audio.play('footstep', { volume: 0.55 });
   }
 
   // ============ Game Init ============
@@ -1559,6 +1904,8 @@ export class Game {
   private initGame(map: MapConfig): void {
     this.currentMap = map;
     this.walls = CollisionSystem.getWallRects(map.tiles, map.width, map.height);
+    // Spawner needs the geometry so zombies never appear inside a wall.
+    this.spawnSystem.setWalls(this.walls);
 
     const spawnX = (map.width / 2) * TILE_SIZE;
     const spawnY = (map.height / 2) * TILE_SIZE;
@@ -1576,6 +1923,12 @@ export class Game {
     this.gameTime = 0;
     this.waveTimer = 0;
 
+    // Reset audio edge-detection for the new run
+    this.lastWeaponIndex = -1;
+    this.lastReloading = false;
+    this.footstepTimer = 0;
+    this.ambientTimer = 4;
+
     this.camera.pos = { x: spawnX, y: spawnY };
     this.camera.setZoom(1);
 
@@ -1586,11 +1939,15 @@ export class Game {
   }
 
   private startNewWave(): void {
-    const wave = this.difficultySystem.currentWave + 1;
+    // Derived from the spawner's own wave counter (like the server does), not
+    // from difficultySystem.currentWave — that field is also written by the
+    // per-frame config lookup, which made the first wave resolve to 2.
+    const wave = Math.max(1, this.spawnSystem.waveNumber + 1);
     const waveConfig = this.difficultySystem.getWaveConfig(wave);
     this.spawnSystem.startNextWave(waveConfig.zombieCount);
     this.spawnSystem.spawnInterval = waveConfig.spawnInterval;
   }
+
 
   // ============ Drawing ============
 

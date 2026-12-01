@@ -29,10 +29,12 @@ export const TOUCH_BUTTONS: TouchButton[] = [
   { id: 'shop', label: 'SHOP', x: CANVAS_WIDTH - 470, y: CANVAS_HEIGHT - 130, w: 150, h: 80, type: 'tap' },
   { id: 'pause', label: 'II', x: CANVAS_WIDTH - 80, y: 16, w: 60, h: 60, type: 'tap' },
 
-  // Pause overlay (below the "PAUSED" title at y≈364; desktop hint text is
-  // hidden on touch devices so these never collide with it)
-  { id: 'resume', label: 'RESUME', x: CANVAS_WIDTH / 2 - 150, y: 390, w: 300, h: 60, type: 'tap' },
-  { id: 'quit', label: 'QUIT TO MENU', x: CANVAS_WIDTH / 2 - 150, y: 470, w: 300, h: 60, type: 'tap' },
+  // Pause overlay (below the "PAUSED" title at y≈280; desktop hint text is
+  // hidden on touch devices so these never collide with it). Rows match the
+  // clickable desktop buttons in Game.drawPauseOverlay().
+  { id: 'resume', label: 'RESUME', x: CANVAS_WIDTH / 2 - 150, y: 330, w: 300, h: 52, type: 'tap' },
+  { id: 'audio', label: 'AUDIO SETTINGS', x: CANVAS_WIDTH / 2 - 150, y: 396, w: 300, h: 52, type: 'tap' },
+  { id: 'quit', label: 'QUIT TO MENU', x: CANVAS_WIDTH / 2 - 150, y: 462, w: 300, h: 52, type: 'tap' },
 ];
 
 export function getTouchButton(id: string): TouchButton | undefined {
@@ -50,4 +52,4 @@ export function pointInButton(x: number, y: number, btn: TouchButton): boolean {
 /** Gameplay button ids shown while playing (shop takes over the lower-right area) */
 export const GAME_BUTTONS = ['sprint', 'reload', 'weapon', 'shop', 'pause'];
 export const SHOP_BUTTONS = ['shop', 'pause'];
-export const PAUSE_BUTTONS = ['resume', 'quit'];
+export const PAUSE_BUTTONS = ['resume', 'audio', 'quit'];

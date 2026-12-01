@@ -11,7 +11,18 @@ export interface AABB {
   height: number;
 }
 
+/** Anything the wall solver can move: a circle center plus its radius. */
+export interface MovableEntity {
+  pos: { x: number; y: number };
+  size: number;
+}
+
 export class CollisionSystem {
+  /** Scratch list for the swept-move narrow phase (no per-frame allocations). */
+  private static readonly nearbyWalls: AABB[] = [];
+  /** Safety bound; only reachable at speeds far beyond what the game allows. */
+  private static readonly MAX_SUBSTEPS = 128;
+
   static entitiesOverlap(a: Entity, b: Entity): boolean {
     const dx = a.pos.x - b.pos.x;
     const dy = a.pos.y - b.pos.y;
@@ -60,7 +71,7 @@ export class CollisionSystem {
   }
 
   static resolveWallCollision(
-    entity: Entity,
+    entity: MovableEntity,
     walls: AABB[],
   ): boolean {
     let collided = false;
@@ -73,10 +84,12 @@ export class CollisionSystem {
         const overlapX = (wall.width / 2 + entity.size) - Math.abs(dx);
         const overlapY = (wall.height / 2 + entity.size) - Math.abs(dy);
 
+        // Sign(0) would push by nothing and leave the entity stuck inside a
+        // wall whose center it lands exactly on; pick a side instead.
         if (overlapX < overlapY) {
-          entity.pos.x += Math.sign(dx) * overlapX;
+          entity.pos.x += (dx === 0 ? 1 : Math.sign(dx)) * overlapX;
         } else {
-          entity.pos.y += Math.sign(dy) * overlapY;
+          entity.pos.y += (dy === 0 ? 1 : Math.sign(dy)) * overlapY;
         }
         collided = true;
       }
@@ -84,10 +97,103 @@ export class CollisionSystem {
     return collided;
   }
 
-  /** Returns list of killed zombies */
+  /**
+   * Move a circular entity by (dx, dy) with swept collision resolution.
+   *
+   * A single positional step can jump clean over a wall once the movement per
+   * update exceeds the wall thickness — which is exactly what happens after a
+   * few speed upgrades, because displacement grows with speed while the only
+   * check ran once, at the destination. Instead the movement is split into
+   * steps no larger than half the entity's radius, and every step resolves
+   * against the walls it could touch, so the entity is always caught inside a
+   * wall before it can cross it.
+   *
+   * X and Y are stepped separately, which is what lets an entity slide along a
+   * wall instead of stopping dead when moving diagonally into it.
+   *
+   * Same function is used by the server's authoritative movement, the client's
+   * single-player movement and the client's multiplayer prediction, so all
+   * three agree on where the walls are.
+   */
+  static moveWithCollision(
+    entity: MovableEntity,
+    dx: number,
+    dy: number,
+    walls: AABB[],
+  ): void {
+    if ((dx === 0 && dy === 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+
+    if (walls.length === 0) {
+      entity.pos.x += dx;
+      entity.pos.y += dy;
+      return;
+    }
+
+    // Only walls overlapping the swept bounds can possibly be hit.
+    const minX = Math.min(entity.pos.x, entity.pos.x + dx) - entity.size;
+    const maxX = Math.max(entity.pos.x, entity.pos.x + dx) + entity.size;
+    const minY = Math.min(entity.pos.y, entity.pos.y + dy) - entity.size;
+    const maxY = Math.max(entity.pos.y, entity.pos.y + dy) + entity.size;
+
+    const nearby = CollisionSystem.nearbyWalls;
+    nearby.length = 0;
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.x + w.width < minX || w.x > maxX) continue;
+      if (w.y + w.height < minY || w.y > maxY) continue;
+      nearby.push(w);
+    }
+
+    if (nearby.length === 0) {
+      entity.pos.x += dx;
+      entity.pos.y += dy;
+      return;
+    }
+
+    // Step size comes from the hitbox, not from speed, so the no-tunnelling
+    // guarantee holds at any speed the game can reach.
+    const maxStep = Math.max(1, entity.size * 0.5);
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const steps = Math.min(
+      CollisionSystem.MAX_SUBSTEPS,
+      Math.max(1, Math.ceil(distance / maxStep)),
+    );
+    const stepX = dx / steps;
+    const stepY = dy / steps;
+
+    for (let i = 0; i < steps; i++) {
+      if (stepX !== 0) {
+        entity.pos.x += stepX;
+        CollisionSystem.resolveWallsFully(entity, nearby);
+      }
+      if (stepY !== 0) {
+        entity.pos.y += stepY;
+        CollisionSystem.resolveWallsFully(entity, nearby);
+      }
+    }
+  }
+
+  /**
+   * Tile rects overlap each other, so pushing out of one wall can push the
+   * entity into a neighbouring wall that was already processed. Repeat the
+   * pass until it is clean (converges in 1-2 iterations; capped for safety).
+   */
+  private static resolveWallsFully(entity: MovableEntity, walls: AABB[], maxPasses = 4): void {
+    for (let pass = 0; pass < maxPasses; pass++) {
+      if (!CollisionSystem.resolveWallCollision(entity, walls)) return;
+    }
+  }
+
+  /**
+   * Returns list of killed zombies.
+   * `onHit` fires once per zombie per projectile that connects, after damage is
+   * applied — the client uses it for hit/death audio without re-scanning
+   * health. The server passes nothing and is unaffected.
+   */
   static processProjectileHits(
     projectiles: Projectile[],
     zombies: Zombie[],
+    onHit?: (zombie: Zombie) => void,
   ): Zombie[] {
     const killed: Zombie[] = [];
 
@@ -113,6 +219,8 @@ export class CollisionSystem {
           if (p.hitEntities.size >= p.maxHits) {
             p.alive = false;
           }
+
+          onHit?.(z);
 
           if (!z.alive) {
             killed.push(z);

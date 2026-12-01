@@ -28,6 +28,8 @@ export class Zombie extends Entity {
   moneyValue: number;
   private attackCooldown: number = 0;
   private baseSpeed: number;
+  /** Late-wave damage scaling (1 early, ~1.9 at the cap). */
+  private damageMultiplier: number;
   private wobblePhase: number = Math.random() * Math.PI * 2;
   knockbackX: number = 0;
   knockbackY: number = 0;
@@ -47,11 +49,17 @@ export class Zombie extends Entity {
   private escapeStrafeDir: number = 1;
 
   get speed(): number { return this.baseSpeed; }
-  get damage(): number { return this.config.damage; }
+  get damage(): number { return Math.max(1, Math.round(this.config.damage * this.damageMultiplier)); }
 
-  constructor(x: number, y: number, config: ZombieConfig, speedMultiplier: number = 1, healthMultiplier: number = 1) {
+  constructor(
+    x: number, y: number, config: ZombieConfig,
+    speedMultiplier: number = 1,
+    healthMultiplier: number = 1,
+    damageMultiplier: number = 1,
+  ) {
     super(x, y, config.size, Math.ceil(config.health * healthMultiplier));
     this.config = config;
+    this.damageMultiplier = damageMultiplier;
     this.moneyValue = config.moneyValue;
     this.baseSpeed = config.speed * speedMultiplier;
     this.lastStuckPos = { x, y };
@@ -116,7 +124,7 @@ export class Zombie extends Entity {
           const kbForce = 200;
           this.damageEvents.push({
             targetId: '',
-            damage: this.config.damage,
+            damage: this.damage,
             knockbackX: Math.cos(kbAngle) * kbForce,
             knockbackY: Math.sin(kbAngle) * kbForce,
           });
@@ -128,7 +136,7 @@ export class Zombie extends Entity {
 
     // === Escape state movement (walk back / strafe out of corners) ===
     if (this.escapeState !== 'none') {
-      this.escapeMovement(dt, targetPos);
+      this.escapeMovement(dt, targetPos, obstacles);
       return this.damageEvents;
     }
 
@@ -144,7 +152,7 @@ export class Zombie extends Entity {
       // Direct chase with wobble (original behavior)
       this.pathQueue = []; // Clear any existing path
       this.targetPos = null;
-      this.chaseDirect(dt, targetPos);
+      this.chaseDirect(dt, targetPos, obstacles);
     } else if (tiles && mapWidth && mapHeight && tileWalls) {
       // LoS blocked — use A* pathfinding
       this.pathRecalcTimer -= dt;
@@ -167,19 +175,19 @@ export class Zombie extends Entity {
         } else {
           // Fallback: direct chase if no path found
           this.pathQueue = [];
-          this.chaseDirect(dt, targetPos);
+          this.chaseDirect(dt, targetPos, obstacles);
         }
       }
 
       // Follow the path
       if (this.pathQueue.length > 0) {
-        this.followPath(dt);
+        this.followPath(dt, obstacles);
       } else {
-        this.chaseDirect(dt, targetPos);
+        this.chaseDirect(dt, targetPos, obstacles);
       }
     } else {
       // No pathfinding data available — direct chase
-      this.chaseDirect(dt, targetPos);
+      this.chaseDirect(dt, targetPos, obstacles);
     }
 
     // Apply knockback (after movement so it pushes through)
@@ -214,20 +222,33 @@ export class Zombie extends Entity {
     return this.damageEvents;
   }
 
+  /**
+   * Apply one movement delta, swept against walls when they're available.
+   * Keeps zombie movement in the same collision path as players so a fast
+   * zombie (speed multiplier + escape burst) can't cross a wall either.
+   */
+  private moveBy(dx: number, dy: number, obstacles?: AABB[]): void {
+    if (obstacles && obstacles.length > 0) {
+      CollisionSystem.moveWithCollision(this, dx, dy, obstacles);
+    } else {
+      this.pos.x += dx;
+      this.pos.y += dy;
+    }
+  }
+
   /** Direct chase toward target with wobble */
-  private chaseDirect(dt: number, targetPos: Vec2): void {
+  private chaseDirect(dt: number, targetPos: Vec2, obstacles?: AABB[]): void {
     const angle = angleBetween(this.pos, targetPos);
     this.wobblePhase += dt * 4;
     const wobbleAngle = Math.sin(this.wobblePhase) * 0.2;
     const moveAngle = angle + wobbleAngle;
     const speed = this.baseSpeed;
-    this.pos.x += Math.cos(moveAngle) * speed * dt;
-    this.pos.y += Math.sin(moveAngle) * speed * dt;
+    this.moveBy(Math.cos(moveAngle) * speed * dt, Math.sin(moveAngle) * speed * dt, obstacles);
     this.angle = angle;
   }
 
   /** Follow the current path waypoints */
-  private followPath(dt: number): void {
+  private followPath(dt: number, obstacles?: AABB[]): void {
     if (this.pathIndex >= this.pathQueue.length) {
       this.pathQueue = [];
       return;
@@ -244,20 +265,19 @@ export class Zombie extends Entity {
         this.pathQueue = [];
         return;
       }
-      this.followPath(dt); // Try next waypoint
+      this.followPath(dt, obstacles); // Try next waypoint
       return;
     }
 
     // Move toward the current waypoint
     const angle = angleBetween(this.pos, target);
     const speed = this.baseSpeed;
-    this.pos.x += Math.cos(angle) * speed * dt;
-    this.pos.y += Math.sin(angle) * speed * dt;
+    this.moveBy(Math.cos(angle) * speed * dt, Math.sin(angle) * speed * dt, obstacles);
     this.angle = angle;
   }
 
   /** Smooth escape movement: back up 1 tile, then strafe 2 tiles sideways */
-  private escapeMovement(dt: number, targetPos: Vec2): void {
+  private escapeMovement(dt: number, targetPos: Vec2, obstacles?: AABB[]): void {
     const speed = this.baseSpeed * ZOMBIE_ESCAPE_SPEED_MULTIPLIER;
 
     if (this.escapeState === 'backing_up') {
@@ -265,8 +285,7 @@ export class Zombie extends Entity {
       const moveAngle = angleBetween(this.pos, targetPos) + Math.PI;
       const moveX = Math.cos(moveAngle) * speed * dt;
       const moveY = Math.sin(moveAngle) * speed * dt;
-      this.pos.x += moveX;
-      this.pos.y += moveY;
+      this.moveBy(moveX, moveY, obstacles);
       this.angle = moveAngle;
       this.escapeDistAccum += Math.sqrt(moveX * moveX + moveY * moveY);
 
@@ -282,8 +301,7 @@ export class Zombie extends Entity {
       const moveAngle = baseAngle + (Math.PI / 2) * this.escapeStrafeDir;
       const moveX = Math.cos(moveAngle) * speed * dt;
       const moveY = Math.sin(moveAngle) * speed * dt;
-      this.pos.x += moveX;
-      this.pos.y += moveY;
+      this.moveBy(moveX, moveY, obstacles);
       this.angle = moveAngle;
       this.escapeDistAccum += Math.sqrt(moveX * moveX + moveY * moveY);
 

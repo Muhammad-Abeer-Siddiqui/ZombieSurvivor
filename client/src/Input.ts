@@ -295,6 +295,7 @@ export class Input {
       // so the game handles TouchPause → pause overlay in both modes.
       case 'pause': this.pendingPresses.push('TouchPause'); break;
       case 'resume': this.pendingPresses.push('Escape'); break;
+      case 'audio': this.pendingPresses.push('KeyA'); break;
       case 'quit': this.pendingPresses.push('KeyQ'); break;
     }
   }

@@ -2,6 +2,24 @@ import { Zombie } from '../entities/Zombie';
 import { ZombieConfig } from '../data/zombies';
 import { TILE_SIZE } from '../utils/constants';
 import { Vec2, randomRange, distance } from '../utils/math';
+import { AABB, CollisionSystem } from './CollisionSystem';
+
+/** The slice of a wave config the spawner needs. WaveConfig satisfies it. */
+export interface SpawnWaveConfig {
+  availableTypes: ZombieConfig[];
+  /** Optional weights parallel to availableTypes (weighted composition). */
+  typeWeights?: number[];
+  healthMultiplier: number;
+  speedMultiplier: number;
+  damageMultiplier?: number;
+  /** Cap on simultaneously alive zombies for this wave. */
+  maxAlive?: number;
+}
+
+/** Zombies need this much clear space around a spawn point (largest is 20). */
+const SPAWN_CLEARANCE = 22;
+/** Never spawn this close to a player (10 tiles). */
+const MIN_PLAYER_DISTANCE = TILE_SIZE * 10;
 
 export class SpawnSystem {
   private activeZombies: Zombie[] = [];
@@ -16,6 +34,8 @@ export class SpawnSystem {
 
   private spawnBurstCount: number = 0;
   private burstTimer: number = 0;
+  /** Walls of the current map, used to avoid spawning inside geometry. */
+  private walls: AABB[] = [];
 
   private mapWidthTiles: number = 60;
   private mapHeightTiles: number = 50;
@@ -26,6 +46,11 @@ export class SpawnSystem {
   setMapBounds(widthTiles: number, heightTiles: number): void {
     this.mapWidthTiles = widthTiles;
     this.mapHeightTiles = heightTiles;
+  }
+
+  /** Give the spawner the map's solid geometry so nothing spawns inside a wall. */
+  setWalls(walls: AABB[]): void {
+    this.walls = walls;
   }
 
   reset(): void {
@@ -47,6 +72,7 @@ export class SpawnSystem {
     this.zombiesSpawnedThisWave = 0;
     this.waveActive = true;
     this.spawnTimer = 0;
+    // A short opening trickle so a new wave doesn't arrive as a wall of bodies.
     this.spawnBurstCount = Math.min(3, totalToSpawn);
     this.burstTimer = 0;
     if (this.onWaveStart) {
@@ -58,9 +84,7 @@ export class SpawnSystem {
   update(
     dt: number,
     playerPositions: Vec2[],
-    availableTypes: ZombieConfig[],
-    healthMultiplier: number = 1,
-    speedMultiplier: number = 1,
+    wave: SpawnWaveConfig,
   ): Zombie[] {
     const newZombies: Zombie[] = [];
 
@@ -74,36 +98,31 @@ export class SpawnSystem {
 
     if (!this.waveActive) return [];
 
-    const spawnPos = () => this.getSpawnPosition(playerPositions);
+    const maxAlive = wave.maxAlive ?? Infinity;
+    const aliveNow = this.countAlive();
+    const maySpawn = this.zombiesSpawnedThisWave < this.zombiesToSpawn && aliveNow < maxAlive;
 
-    if (this.spawnBurstCount > 0) {
-      this.burstTimer -= dt;
-      if (this.burstTimer <= 0) {
-        this.burstTimer = 0.12;
-        this.spawnBurstCount--;
-        const typeConfig = availableTypes[Math.floor(Math.random() * availableTypes.length)];
-        const pos = spawnPos();
-        const zombie = new Zombie(pos.x, pos.y, typeConfig, speedMultiplier, healthMultiplier);
-        newZombies.push(zombie);
-        this.zombiesSpawnedThisWave++;
-      }
-    } else if (this.zombiesSpawnedThisWave < this.zombiesToSpawn) {
-      this.spawnTimer -= dt;
-      if (this.spawnTimer <= 0) {
-        this.spawnTimer = this.spawnInterval;
-        const typeConfig = availableTypes[Math.floor(Math.random() * availableTypes.length)];
-        const pos = spawnPos();
-        const zombie = new Zombie(pos.x, pos.y, typeConfig, speedMultiplier, healthMultiplier);
-        newZombies.push(zombie);
-        this.zombiesSpawnedThisWave++;
+    if (maySpawn) {
+      if (this.spawnBurstCount > 0) {
+        this.burstTimer -= dt;
+        if (this.burstTimer <= 0) {
+          this.burstTimer = 0.12;
+          this.spawnBurstCount--;
+          this.spawnOne(wave, playerPositions, newZombies);
+        }
+      } else {
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0) {
+          this.spawnTimer = this.spawnInterval;
+          this.spawnOne(wave, playerPositions, newZombies);
+        }
       }
     }
 
-    if (
-      this.waveActive &&
-      this.zombiesSpawnedThisWave >= this.zombiesToSpawn &&
-      this.activeZombies.filter(z => z.alive).length === 0
-    ) {
+    // Wave is done once everything has spawned and the field is clear.
+    // (newZombies aren't visible to countAlive() until the caller stores them.)
+    const aliveAfterSpawn = this.countAlive() + newZombies.length;
+    if (this.zombiesSpawnedThisWave >= this.zombiesToSpawn && aliveAfterSpawn === 0) {
       this.waveActive = false;
       if (this.onWaveComplete) {
         this.onWaveComplete();
@@ -117,36 +136,109 @@ export class SpawnSystem {
     this.activeZombies = zombies;
   }
 
-  /** Spawn zombies at map edges, away from any player */
-  private getSpawnPosition(playerPositions: Vec2[]): Vec2 {
+  /** Count alive zombies without allocating a filtered array every frame. */
+  private countAlive(): number {
+    let n = 0;
+    for (let i = 0; i < this.activeZombies.length; i++) {
+      if (this.activeZombies[i].alive) n++;
+    }
+    return n;
+  }
+
+  private spawnOne(wave: SpawnWaveConfig, players: Vec2[], out: Zombie[]): void {
+    const typeConfig = this.pickType(wave);
+    const pos = this.getSpawnPosition(players);
+    out.push(new Zombie(
+      pos.x,
+      pos.y,
+      typeConfig,
+      wave.speedMultiplier,
+      wave.healthMultiplier,
+      wave.damageMultiplier ?? 1,
+    ));
+    this.zombiesSpawnedThisWave++;
+  }
+
+  /** Weighted random type pick (falls back to uniform if no weights given). */
+  private pickType(wave: SpawnWaveConfig): ZombieConfig {
+    const types = wave.availableTypes;
+    const weights = wave.typeWeights;
+    if (!weights || weights.length !== types.length) {
+      return types[Math.floor(Math.random() * types.length)];
+    }
+    let total = 0;
+    for (let i = 0; i < weights.length; i++) total += weights[i];
+    let roll = Math.random() * total;
+    for (let i = 0; i < types.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return types[i];
+    }
+    return types[types.length - 1];
+  }
+
+  /** True if a zombie spawned at this point would overlap a wall or leave the map. */
+  private isBlocked(pos: Vec2): boolean {
+    const mapW = this.mapWidthTiles * TILE_SIZE;
+    const mapH = this.mapHeightTiles * TILE_SIZE;
+    if (pos.x < SPAWN_CLEARANCE || pos.y < SPAWN_CLEARANCE) return true;
+    if (pos.x > mapW - SPAWN_CLEARANCE || pos.y > mapH - SPAWN_CLEARANCE) return true;
+    for (let i = 0; i < this.walls.length; i++) {
+      if (CollisionSystem.circleVsAABB(pos.x, pos.y, SPAWN_CLEARANCE, this.walls[i])) return true;
+    }
+    return false;
+  }
+
+  private randomEdgePoint(): Vec2 {
     const mapW = this.mapWidthTiles * TILE_SIZE;
     const mapH = this.mapHeightTiles * TILE_SIZE;
     const margin = 3 * TILE_SIZE;
-    const minDist = TILE_SIZE * 10; // 10 tiles from any player
-
-    // Try up to 20 times to find a valid spawn point
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const edge = Math.floor(Math.random() * 4);
-      let pos: Vec2;
-      switch (edge) {
-        case 0: pos = { x: randomRange(margin, mapW - margin), y: margin }; break;
-        case 1: pos = { x: mapW - margin, y: randomRange(margin, mapH - margin) }; break;
-        case 2: pos = { x: randomRange(margin, mapW - margin), y: mapH - margin }; break;
-        default: pos = { x: margin, y: randomRange(margin, mapH - margin) }; break;
-      }
-
-      // Check distance from all players
-      const tooClose = playerPositions.some(p => distance(pos, p) < minDist);
-      if (!tooClose) return pos;
-    }
-
-    // Fallback: return a random edge position (last resort)
-    const edge = Math.floor(Math.random() * 4);
-    switch (edge) {
+    switch (Math.floor(Math.random() * 4)) {
       case 0: return { x: randomRange(margin, mapW - margin), y: margin };
       case 1: return { x: mapW - margin, y: randomRange(margin, mapH - margin) };
       case 2: return { x: randomRange(margin, mapW - margin), y: mapH - margin };
       default: return { x: margin, y: randomRange(margin, mapH - margin) };
     }
+  }
+
+  private closestPlayerDistance(pos: Vec2, players: Vec2[]): number {
+    let closest = Infinity;
+    for (let i = 0; i < players.length; i++) {
+      const d = distance(pos, players[i]);
+      if (d < closest) closest = d;
+    }
+    return closest;
+  }
+
+  /**
+   * Spawn on the map edges, never inside a wall and never within 10 tiles of a
+   * player. If every candidate is bad (tiny/crowded map), take the roomiest
+   * candidate and walk it inward until it is clear.
+   */
+  private getSpawnPosition(players: Vec2[]): Vec2 {
+    let best: Vec2 | null = null;
+    let bestDistance = -Infinity;
+
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const pos = this.randomEdgePoint();
+      const playerDistance = this.closestPlayerDistance(pos, players);
+      if (playerDistance > bestDistance) {
+        bestDistance = playerDistance;
+        best = pos;
+      }
+      if (playerDistance >= MIN_PLAYER_DISTANCE && !this.isBlocked(pos)) {
+        return pos;
+      }
+    }
+
+    let pos = best ?? this.randomEdgePoint();
+    const centerX = (this.mapWidthTiles * TILE_SIZE) / 2;
+    const centerY = (this.mapHeightTiles * TILE_SIZE) / 2;
+    const stepX = Math.sign(centerX - pos.x) * TILE_SIZE;
+    const stepY = Math.sign(centerY - pos.y) * TILE_SIZE;
+    for (let i = 0; i < 8; i++) {
+      if (!this.isBlocked(pos)) return pos;
+      pos = { x: pos.x + stepX, y: pos.y + stepY };
+    }
+    return pos;
   }
 }

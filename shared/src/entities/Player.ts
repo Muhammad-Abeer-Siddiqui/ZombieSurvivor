@@ -9,6 +9,7 @@ import {
   PLAYER_INVINCIBLE_TIME,
 } from '../utils/constants';
 import { Projectile } from './Projectile';
+import { AABB, CollisionSystem } from '../systems/CollisionSystem';
 
 /** Pure data input packet that the server can process */
 export interface PlayerInput {
@@ -65,18 +66,22 @@ export class Player extends Entity {
     return PLAYER_SPEED + this.speedBonus;
   }
 
-  /** Update player from an input packet (used by server and client-side prediction) */
-  updateFromInput(dt: number, input: PlayerInput): void {
+  /**
+   * Update player from an input packet (used by server and client-side prediction).
+   * `walls` enables swept wall collision while moving; without it the movement
+   * is a plain displacement (only used where no map is loaded yet).
+   */
+  updateFromInput(dt: number, input: PlayerInput, walls?: AABB[]): void {
     this.updateHitFlash(dt);
     this.updateSprint(dt, input.sprinting, input.moveX, input.moveY);
-    this.applyMovement(dt, input.moveX, input.moveY);
+    this.applyMovement(dt, input.moveX, input.moveY, walls);
     this.angle = input.aimAngle;
     this.updateInvincibility(dt);
     this.updateHealthRegen(dt);
     this.handleWeaponSwitch(input.switchToSlot);
     this.handleReload(input.reloading);
     this.weapons.forEach(w => w.update(dt));
-    this.applyKnockback(dt);
+    this.applyKnockback(dt, walls);
   }
 
   /** Server-side: try to shoot, returns projectiles created */
@@ -115,14 +120,21 @@ export class Player extends Entity {
     }
   }
 
-  private applyMovement(dt: number, mx: number, my: number): void {
+  private applyMovement(dt: number, mx: number, my: number, walls?: AABB[]): void {
     let currentSpeed = this.speed;
     if (this.isSprinting) {
       currentSpeed *= this.sprintSpeedMultiplier;
     }
     // mx/my are already normalized from PlayerInput (Input.getMovementDir)
-    this.pos.x += mx * currentSpeed * dt;
-    this.pos.y += my * currentSpeed * dt;
+    const dx = mx * currentSpeed * dt;
+    const dy = my * currentSpeed * dt;
+    if (walls && walls.length > 0) {
+      // Sub-stepped so a fast player can never step past a wall in one update.
+      CollisionSystem.moveWithCollision(this, dx, dy, walls);
+    } else {
+      this.pos.x += dx;
+      this.pos.y += dy;
+    }
   }
 
   private updateInvincibility(dt: number): void {
@@ -149,10 +161,18 @@ export class Player extends Entity {
     }
   }
 
-  private applyKnockback(dt: number): void {
+  private applyKnockback(dt: number, walls?: AABB[]): void {
     if (Math.abs(this.knockbackX) > 0.5 || Math.abs(this.knockbackY) > 0.5) {
-      this.pos.x += this.knockbackX * dt;
-      this.pos.y += this.knockbackY * dt;
+      const dx = this.knockbackX * dt;
+      const dy = this.knockbackY * dt;
+      // Knockback is also a displacement — route it through the same sweep so a
+      // knockback can't shove a player through a wall either.
+      if (walls && walls.length > 0) {
+        CollisionSystem.moveWithCollision(this, dx, dy, walls);
+      } else {
+        this.pos.x += dx;
+        this.pos.y += dy;
+      }
       const factor = Math.pow(0.15, dt);
       this.knockbackX *= factor;
       this.knockbackY *= factor;

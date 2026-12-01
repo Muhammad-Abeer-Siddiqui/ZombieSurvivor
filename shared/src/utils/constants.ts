@@ -18,11 +18,9 @@ export const ZOMBIE_MONEY_BASE = 10;
 export const ZOMBIE_ESCAPE_SPEED_MULTIPLIER = 1.5;
 
 // Waves
+// The per-wave curve (counts, health, speed, damage, composition, spawn pacing)
+// lives in shared/src/systems/DifficultySystem.ts (DIFFICULTY).
 export const WAVE_DURATION = 5;
-export const WAVE_BASE_COUNT = 10;
-export const WAVE_COUNT_MULTIPLIER = 10;
-export const WAVE_HEALTH_SCALE = 0.15;
-export const WAVE_SPEED_CAP = 1.5;
 export const SPAWN_MARGIN = 50;
 
 // Weapons
