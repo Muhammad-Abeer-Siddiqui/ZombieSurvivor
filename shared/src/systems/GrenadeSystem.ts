@@ -21,8 +21,16 @@ export const GRENADE = {
   maxDamage: 250,
   minDamage: 25,
 
-  /** Horizontal launch speed (px/s). Tuned so a throw lands ~250-350px away. */
-  throwSpeed: 520,
+  /**
+   * Throw power follows the cursor distance from the player: the far edge of
+   * the range gets maxThrowSpeed, the player's feet get minThrowSpeed.
+   * Distance is clamped to maxThrowDistance, never scaled past it.
+   */
+  minThrowDistance: 0,
+  maxThrowDistance: 600,
+  /** Small but non-zero, so a throw at 0px still leaves the hand and lands. */
+  minThrowSpeed: 40,
+  maxThrowSpeed: 820,
   /** Vertical launch speed of the visual arc (px/s). */
   throwLift: 330,
   /** Where the grenade leaves the player, in px from their centre. */
@@ -90,6 +98,22 @@ export function applyExplosionDamage(
 }
 
 /**
+ * Launch speed for a cursor that is `distance` px away from the player.
+ *
+ * Linear and continuous, so nudging the cursor nudges the throw instead of
+ * snapping between two strengths. Distance is clamped at both ends: beyond
+ * maxThrowDistance the power stops growing, and a cursor on the player still
+ * gets a small, real throw rather than a fixed full-strength one.
+ */
+export function throwSpeedForDistance(distance: number): number {
+  const { minThrowDistance, maxThrowDistance, minThrowSpeed, maxThrowSpeed } = GRENADE;
+  if (!Number.isFinite(distance)) return minThrowSpeed;
+  const span = Math.max(1e-6, maxThrowDistance - minThrowDistance);
+  const t = Math.min(1, Math.max(0, (distance - minThrowDistance) / span));
+  return minThrowSpeed + (maxThrowSpeed - minThrowSpeed) * t;
+}
+
+/**
  * Owns every grenade in flight for one game.
  *
  * Deliberately client-side and self-contained: there is no network type, no
@@ -109,18 +133,21 @@ export class GrenadeSystem {
   }
 
   /**
-   * Launch a grenade from `(x, y)` (the thrower's centre) toward `angle`.
-   * The spawn point is pushed clear of the player's body so it never appears
-   * inside them, and the arc gets a slight upward lift.
+   * Launch a grenade from `(x, y)` (the thrower's centre) toward `angle` at
+   * `speed` px/s. The spawn point is pushed clear of the player's body so it
+   * never appears inside them, and the arc gets a slight upward lift.
    */
-  throwGrenade(x: number, y: number, angle: number): Grenade {
+  throwGrenade(x: number, y: number, angle: number, speed: number = GRENADE.maxThrowSpeed): Grenade {
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
+    // A throw aimed at the player's own feet gets almost no travel, but the
+    // launch still happens clear of the body.
+    const launch = Math.max(GRENADE.minThrowSpeed, Math.min(GRENADE.maxThrowSpeed, speed));
     const g = new Grenade(
       x + cos * GRENADE.spawnOffset,
       y + sin * GRENADE.spawnOffset,
-      cos * GRENADE.throwSpeed,
-      sin * GRENADE.throwSpeed,
+      cos * launch,
+      sin * launch,
       GRENADE.throwLift,
       GRENADE.fuse,
     );
@@ -152,14 +179,17 @@ export class GrenadeSystem {
     y: number,
     angle: number,
     walls: AABB[],
+    speed: number = GRENADE.maxThrowSpeed,
   ): GrenadeTrajectory {
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
+    // Identical clamp to throwGrenade, so preview and throw cannot diverge.
+    const launch = Math.max(GRENADE.minThrowSpeed, Math.min(GRENADE.maxThrowSpeed, speed));
     const body: GrenadeBody = {
       x: x + cos * GRENADE.spawnOffset,
       y: y + sin * GRENADE.spawnOffset,
-      vx: cos * GRENADE.throwSpeed,
-      vy: sin * GRENADE.throwSpeed,
+      vx: cos * launch,
+      vy: sin * launch,
       z: 14,
       vz: GRENADE.throwLift,
       bounces: 0,

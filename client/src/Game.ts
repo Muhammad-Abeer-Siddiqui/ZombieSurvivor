@@ -5,7 +5,7 @@ import {
   Projectile, Zombie, CoinPickup,
   CollisionSystem, AABB,
   SpawnSystem, DifficultySystem,
-  GrenadeSystem, GrenadeTrajectory, ExplosionEvent, applyExplosionDamage,
+  GrenadeSystem, GrenadeTrajectory, ExplosionEvent, applyExplosionDamage, throwSpeedForDistance,
   GRENADE_RADIUS,
   MAPS, MapConfig, regenerateTiles,
   GameRoomState,
@@ -1714,9 +1714,15 @@ export class Game {
       const moveDir = this.input.getMovementDir();
       const worldMouse = this.camera.screenToWorld(this.input.mousePos.x, this.input.mousePos.y);
       const aimAngle = angleBetween(this.player.pos, worldMouse);
+      // Grenade power comes from how far the cursor is from the player, so the
+      // same crosshair that aims the throw also sizes it.
+      const aimDistance = Math.hypot(
+        worldMouse.x - this.player.pos.x,
+        worldMouse.y - this.player.pos.y,
+      );
       // Held G aims a grenade and release throws it. Evaluated every frame so
       // the preview follows the crosshair exactly.
-      this.updateGrenadeAim(aimAngle);
+      this.updateGrenadeAim(aimAngle, aimDistance);
       const playerInput: PlayerInput = {
         moveX: moveDir.x,
         moveY: moveDir.y,
@@ -1914,15 +1920,16 @@ export class Game {
   // ============ Grenades ============
 
   /** Read input for the throw: hold to ready, release to throw. */
-  private updateGrenadeAim(aimAngle: number): void {
+  private updateGrenadeAim(aimAngle: number, aimDistance: number): void {
     const holding = this.input.isDown('KeyG');
+    const speed = throwSpeedForDistance(aimDistance);
 
     if (holding && !this.grenadeAiming) {
       if (this.player.grenades > 0) {
         this.grenadeAiming = true;
         this.audio.play('grenadePin');
         this.grenadeTrajectory = GrenadeSystem.previewTrajectory(
-          this.player.pos.x, this.player.pos.y, aimAngle, this.walls,
+          this.player.pos.x, this.player.pos.y, aimAngle, this.walls, speed,
         );
       } else if (this.input.isPressed('KeyG')) {
         // Empty-handed: one cue per press, not per frame.
@@ -1934,17 +1941,18 @@ export class Game {
     if (!this.grenadeAiming) return;
 
     if (!holding) {
-      this.throwGrenade(aimAngle);
+      this.throwGrenade(aimAngle, aimDistance);
       return;
     }
 
-    // Still holding: keep the arc under the crosshair.
+    // Still holding: keep the arc under the crosshair, at the power the cursor
+    // currently asks for.
     this.grenadeTrajectory = GrenadeSystem.previewTrajectory(
-      this.player.pos.x, this.player.pos.y, aimAngle, this.walls,
+      this.player.pos.x, this.player.pos.y, aimAngle, this.walls, speed,
     );
   }
 
-  private throwGrenade(aimAngle: number): void {
+  private throwGrenade(aimAngle: number, aimDistance: number): void {
     const hadGrenade = this.player.grenades > 0;
     this.grenadeAiming = false;
     this.grenadeTrajectory = null;
@@ -1955,7 +1963,9 @@ export class Game {
     }
 
     this.player.grenades -= 1;
-    this.grenadeSystem.throwGrenade(this.player.pos.x, this.player.pos.y, aimAngle);
+    this.grenadeSystem.throwGrenade(
+      this.player.pos.x, this.player.pos.y, aimAngle, throwSpeedForDistance(aimDistance),
+    );
     this.audio.play('grenadeThrow');
   }
 
