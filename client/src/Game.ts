@@ -5,6 +5,8 @@ import {
   Projectile, Zombie, CoinPickup,
   CollisionSystem, AABB,
   SpawnSystem, DifficultySystem,
+  GrenadeSystem, GrenadeTrajectory, ExplosionEvent, applyExplosionDamage,
+  GRENADE_RADIUS,
   MAPS, MapConfig, regenerateTiles,
   GameRoomState,
   angleBetween,
@@ -26,6 +28,8 @@ import { PlayerRenderer } from './entities/PlayerRenderer';
 import { ZombieRenderer } from './entities/ZombieRenderer';
 import { ProjectileRenderer } from './entities/ProjectileRenderer';
 import { CoinPickupRenderer } from './entities/CoinPickupRenderer';
+import { GrenadeRenderer } from './entities/GrenadeRenderer';
+import { ExplosionRenderer, ExplosionView } from './entities/ExplosionRenderer';
 import { NetworkManager } from './networking/NetworkManager';
 import { InputCollector } from './networking/InputCollector';
 import { MultiplayerRenderer, ZombieView } from './networking/MultiplayerRenderer';
@@ -65,6 +69,15 @@ export class Game {
   private zombieRenderer: ZombieRenderer;
   private projectileRenderer: ProjectileRenderer;
   private coinPickupRenderer: CoinPickupRenderer;
+
+  // Grenades (single-player only until multiplayer sync lands)
+  private grenadeSystem: GrenadeSystem = new GrenadeSystem();
+  private grenadeRenderer: GrenadeRenderer = new GrenadeRenderer();
+  private explosionRenderer: ExplosionRenderer = new ExplosionRenderer();
+  /** True while G is held and a throw is being aimed. */
+  private grenadeAiming: boolean = false;
+  private grenadeTrajectory: GrenadeTrajectory | null = null;
+  private explosions: ExplosionView[] = [];
 
   // Floating text effects
   private floatingTexts: { text: string; x: number; y: number; timer: number; color: string }[] = [];
@@ -222,6 +235,11 @@ export class Game {
         this.mpPredictedY = 0;
         this.mpPredictedAngle = 0;
 
+        // Grenades are single-player only in this phase — keep them out of the
+        // multiplayer shop so nobody can buy an item the server will reject.
+        this.shop.grenadesAllowed = false;
+        this.shop.buildItems();
+
         // Reset multiplayer audio edge-detection
         this.mpLastHealth = -1;
         this.mpLastAlive = true;
@@ -323,7 +341,7 @@ export class Game {
       case GameState.Playing: this.updatePlaying(dt); break;
       case GameState.Paused: this.updatePaused(); break;
       case GameState.MapSelect: this.updateMapSelect(); break;
-      case GameState.GameOver: this.updateGameOver(); break;
+      case GameState.GameOver: this.updateGameOver(dt); break;
       case GameState.MultiplayerLobby: this.updateMultiplayerLobby(); break;
       case GameState.MultiplayerPlaying: this.updateMultiplayerPlaying(dt); break;
       case GameState.AudioSettings: this.updateAudioSettings(); break;
@@ -576,7 +594,7 @@ export class Game {
 
   // ============ Game Over ============
 
-  private updateGameOver(): void {
+  private updateGameOver(dt: number): void {
     // Multiplayer game over — button or keyboard to exit
     if (this.mpState) {
       // Check click on the button
@@ -597,6 +615,10 @@ export class Game {
       }
       return;
     }
+    // A grenade thrown just before dying still cooks off on the game-over
+    // screen instead of freezing mid-air.
+    this.updateGrenades(dt);
+
     const result = this.gameOverScreen.handleInput(
       this.input.justClicked,
       this.input.mousePos,
@@ -1371,6 +1393,8 @@ export class Game {
       if (!this.shop.active && this.input.isPressed('KeyB') && !shopWasActive) {
         this.shop.active = true;
         this.shop.selectedIndex = 0;
+        this.shop.grenadesAllowed = false;
+        this.shop.buildItems();
         this.audio.play('uiOpen');
         this.shop.onPurchaseItem = (itemId: string) => {
           this.networkManager.getRoom()?.send('shopPurchase', itemId);
@@ -1663,7 +1687,11 @@ export class Game {
     if (!this.shop.active && this.input.isPressed('KeyB') && !shopWasActive) {
       this.shop.active = true;
       this.shop.selectedIndex = 0;
+      this.shop.grenadesAllowed = true;
+      this.shop.onPurchaseItem = null;
       this.shop.buildItems();
+      // Drop a readied grenade rather than throwing it when the shop closes.
+      this.cancelGrenadeAim();
       this.audio.play('uiOpen');
     }
 
@@ -1671,6 +1699,7 @@ export class Game {
     if (!shopWasActive && !this.shop.active &&
         (this.input.isPressed('Escape') || this.input.isPressed('KeyP') || this.input.isPressed('TouchPause'))) {
       this.audio.play('pause');
+      this.cancelGrenadeAim();
       this.prePauseState = GameState.Playing;
       this.state = GameState.Paused;
       return;
@@ -1685,6 +1714,9 @@ export class Game {
       const moveDir = this.input.getMovementDir();
       const worldMouse = this.camera.screenToWorld(this.input.mousePos.x, this.input.mousePos.y);
       const aimAngle = angleBetween(this.player.pos, worldMouse);
+      // Held G aims a grenade and release throws it. Evaluated every frame so
+      // the preview follows the crosshair exactly.
+      this.updateGrenadeAim(aimAngle);
       const playerInput: PlayerInput = {
         moveX: moveDir.x,
         moveY: moveDir.y,
@@ -1815,6 +1847,10 @@ export class Game {
       this.camera.shake(2, 0.1);
     }
 
+    // Grenades: physics, fuse and detonation. Runs after projectile hits so a
+    // blast and a bullet killing the same zombie can't double-pay rewards.
+    this.updateGrenades(dt);
+
     // Zombie vs zombie
     const aliveZombies = this.zombies.filter(z => z.alive);
     for (let i = 0; i < aliveZombies.length; i++) {
@@ -1868,8 +1904,116 @@ export class Game {
     // Player death
     if (!this.player.alive) {
       this.audio.play('playerDeath');
+      // A readied grenade is dropped with the player; one already thrown keeps
+      // its fuse running in updateGameOver().
+      this.cancelGrenadeAim();
       this.state = GameState.GameOver;
     }
+  }
+
+  // ============ Grenades ============
+
+  /** Read input for the throw: hold to ready, release to throw. */
+  private updateGrenadeAim(aimAngle: number): void {
+    const holding = this.input.isDown('KeyG');
+
+    if (holding && !this.grenadeAiming) {
+      if (this.player.grenades > 0) {
+        this.grenadeAiming = true;
+        this.audio.play('grenadePin');
+        this.grenadeTrajectory = GrenadeSystem.previewTrajectory(
+          this.player.pos.x, this.player.pos.y, aimAngle, this.walls,
+        );
+      } else if (this.input.isPressed('KeyG')) {
+        // Empty-handed: one cue per press, not per frame.
+        this.audio.play('denied');
+      }
+      return;
+    }
+
+    if (!this.grenadeAiming) return;
+
+    if (!holding) {
+      this.throwGrenade(aimAngle);
+      return;
+    }
+
+    // Still holding: keep the arc under the crosshair.
+    this.grenadeTrajectory = GrenadeSystem.previewTrajectory(
+      this.player.pos.x, this.player.pos.y, aimAngle, this.walls,
+    );
+  }
+
+  private throwGrenade(aimAngle: number): void {
+    const hadGrenade = this.player.grenades > 0;
+    this.grenadeAiming = false;
+    this.grenadeTrajectory = null;
+
+    if (!hadGrenade || !this.player.alive) {
+      if (!hadGrenade) this.audio.play('denied');
+      return;
+    }
+
+    this.player.grenades -= 1;
+    this.grenadeSystem.throwGrenade(this.player.pos.x, this.player.pos.y, aimAngle);
+    this.audio.play('grenadeThrow');
+  }
+
+  private cancelGrenadeAim(): void {
+    this.grenadeAiming = false;
+    this.grenadeTrajectory = null;
+  }
+
+  /** Physics + fuse for every grenade, then the blast resolution for any that went off. */
+  private updateGrenades(dt: number): void {
+    // Fuse keeps burning while a grenade is in the air, even if the run ended.
+    for (const g of this.grenadeSystem.grenades) {
+      if (Math.random() < 0.4) {
+        this.particleSystem.emit(g.body.x, g.body.y - g.body.z, 1, {
+          color: '#ffd54f', speed: 6, size: 1.5, lifetime: 0.22,
+        });
+      }
+    }
+
+    const events = this.grenadeSystem.update(dt, this.walls);
+    for (const event of events) this.detonate(event);
+
+    for (let i = this.explosions.length - 1; i >= 0; i--) {
+      const e = this.explosions[i];
+      e.age += dt;
+      if (e.age >= e.duration) this.explosions.splice(i, 1);
+    }
+  }
+
+  /** Apply one detonation: damage, rewards, visuals, audio, shake. */
+  private detonate(event: ExplosionEvent): void {
+    const { x, y, radius } = event;
+
+    this.audio.play('explosion');
+
+    // Shake scales with distance so a blast across the map is felt faintly.
+    const dx = x - this.player.pos.x;
+    const dy = y - this.player.pos.y;
+    const strength = Math.max(0.2, 1 - Math.hypot(dx, dy) / 900);
+    this.camera.shake(14 * strength, 0.35 * strength + 0.1);
+
+    this.explosions.push({ x, y, radius, age: 0, duration: 0.55 });
+
+    // Fire, smoke and debris — counts kept modest so a horde stays smooth.
+    this.particleSystem.emit(x, y, 30, { color: '#ffb74d', speed: 330, size: 6, lifetime: 0.45 });
+    this.particleSystem.emit(x, y, 16, { color: '#ff7043', speed: 190, size: 9, lifetime: 0.7 });
+    this.particleSystem.emit(x, y, 14, { color: '#616161', speed: 70, size: 15, lifetime: 1.4 });
+    this.particleSystem.emit(x, y, 10, { color: '#4e342e', speed: 280, size: 3, lifetime: 0.8, gravity: true });
+
+    // Damage every zombie in range exactly once, then use the normal kill path.
+    const killed = applyExplosionDamage(this.zombies, x, y, radius);
+    for (const z of killed) {
+      this.player.kills++;
+      this.coinPickups.push(new CoinPickup(z.pos.x, z.pos.y, z.moneyValue));
+      this.particleSystem.bloodSplat(z.pos.x, z.pos.y, 1.2);
+      this.particleSystem.deathExplosion(z.pos.x, z.pos.y, z.config.color);
+    }
+    if (killed.length > 0) this.audio.play('zombieDeath', { volume: 0.7 });
   }
 
   /** Weapon switch / reload cues, detected by comparing this frame to the last */
@@ -1917,6 +2061,12 @@ export class Game {
     this.floatingTexts = [];
     this.wallHits = new Map();
     this.particleSystem.clear();
+    // Nothing may survive a restart: no live grenades, blasts or ready state.
+    this.grenadeSystem.clear();
+    this.cancelGrenadeAim();
+    this.explosions = [];
+    this.shop.grenadesAllowed = true;
+    this.shop.buildItems();
     this.spawnSystem.reset();
     this.spawnSystem.setMapBounds(map.width, map.height);
     this.difficultySystem.reset();
@@ -1961,11 +2111,17 @@ export class Game {
 
     this.drawMap();
 
+    // Aim preview lies on the floor, under the bodies.
+    if (this.grenadeAiming && this.grenadeTrajectory) this.drawGrenadePreview();
+
     // Render entities
     for (const p of this.projectiles) { if (p.alive) this.projectileRenderer.draw(ctx, p); }
     for (const z of this.zombies) { if (z.alive) this.zombieRenderer.draw(ctx, z); }
 
     this.particleSystem.draw(ctx);
+
+    for (const g of this.grenadeSystem.grenades) this.grenadeRenderer.draw(ctx, g);
+    for (const e of this.explosions) this.explosionRenderer.draw(ctx, e);
 
     for (const c of this.coinPickups) { if (c.alive) this.coinPickupRenderer.draw(ctx, c); }
     if (this.player.alive) this.playerRenderer.draw(ctx, this.player);
@@ -1989,9 +2145,68 @@ export class Game {
     this.hud.draw(ctx, this.player, this.waveAnnouncement.isActive());
     this.waveAnnouncement.draw(ctx);
 
+    if (this.grenadeAiming) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(CANVAS_WIDTH / 2 - 150, CANVAS_HEIGHT - 96, 300, 26);
+      ctx.fillStyle = '#ffd54f';
+      ctx.font = 'bold 14px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('GRENADE READY — RELEASE G', CANVAS_WIDTH / 2, CANVAS_HEIGHT - 78);
+    }
+
     if (this.shop.active) {
       this.shop.draw(ctx, this.player, (cost) => this.shop.canAfford(cost, this.player));
     }
+  }
+
+  /**
+   * Aim preview: dotted arc sampled from the real grenade physics, a landing
+   * crosshair, the predicted blast radius and a ready ring around the player.
+   */
+  private drawGrenadePreview(): void {
+    const traj = this.grenadeTrajectory;
+    if (!traj) return;
+    const { ctx } = this;
+    const pts = traj.points;
+
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const fade = 1 - (i / Math.max(1, pts.length)) * 0.6;
+      ctx.globalAlpha = 0.8 * fade;
+      ctx.fillStyle = i === pts.length - 1 ? '#fff9c4' : '#ffd54f';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - p.z * 0.55, i === pts.length - 1 ? 3.5 : 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Landing crosshair (first ground contact).
+    ctx.strokeStyle = 'rgba(255,235,120,0.85)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(traj.landing.x, traj.landing.y, 8, 0, Math.PI * 2);
+    ctx.moveTo(traj.landing.x - 13, traj.landing.y);
+    ctx.lineTo(traj.landing.x + 13, traj.landing.y);
+    ctx.moveTo(traj.landing.x, traj.landing.y - 13);
+    ctx.lineTo(traj.landing.x, traj.landing.y + 13);
+    ctx.stroke();
+
+    // Predicted blast footprint where the fuse will run out.
+    ctx.save();
+    ctx.setLineDash([8, 8]);
+    ctx.strokeStyle = 'rgba(255,140,80,0.4)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(traj.end.x, traj.end.y, GRENADE_RADIUS, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Ready ring so "a grenade is in hand" reads even off-centre.
+    ctx.strokeStyle = 'rgba(255,213,79,0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(this.player.pos.x, this.player.pos.y, this.player.size + 6, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   private drawMap(): void {

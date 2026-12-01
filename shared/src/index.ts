@@ -16,6 +16,7 @@ export * from './entities/Player';
 export * from './entities/Zombie';
 export * from './entities/Projectile';
 export * from './entities/CoinPickup';
+export * from './entities/Grenade';
 
 // Weapons
 export * from './weapons/Weapon';
@@ -24,4 +25,5 @@ export * from './weapons/Weapon';
 export * from './systems/CollisionSystem';
 export * from './systems/SpawnSystem';
 export * from './systems/DifficultySystem';
+export * from './systems/GrenadeSystem';
 export * from './systems/PathfindingSystem';

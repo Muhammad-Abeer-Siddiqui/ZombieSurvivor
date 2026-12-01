@@ -13,6 +13,8 @@ import {
   SHIELD_COST,
   SHIELD_AMOUNT,
   PLAYER_MAX_HEALTH,
+  GRENADE_PRICE,
+  GRENADE_MAX_INVENTORY,
 } from '../utils/constants';
 
 interface ShopItem {
@@ -20,7 +22,8 @@ interface ShopItem {
   name: string;
   description: string;
   cost: number;
-  type: 'weapon' | 'upgrade';
+  /** `consumable` items are bought repeatedly and stack (grenades). */
+  type: 'weapon' | 'upgrade' | 'consumable';
   action: (player: Player) => boolean;
 }
 
@@ -34,7 +37,7 @@ export interface ShopResult {
   closed: boolean;
   failed: boolean;
   itemId?: string;
-  itemType?: 'weapon' | 'upgrade';
+  itemType?: 'weapon' | 'upgrade' | 'consumable';
 }
 
 export class Shop {
@@ -44,6 +47,11 @@ export class Shop {
 
   /** When set, overrides direct item.action for multiplayer purchase flow */
   onPurchaseItem: ((itemId: string) => void) | null = null;
+  /**
+   * Grenades are single-player only for now (no network sync yet), so the
+   * multiplayer shop rebuilds its list with this off to keep the row hidden.
+   */
+  grenadesAllowed: boolean = true;
 
   constructor() {
     this.buildItems();
@@ -73,6 +81,24 @@ export class Shop {
           },
         });
       }
+    }
+
+    // Consumable — stacks up to GRENADE_MAX_INVENTORY
+    if (this.grenadesAllowed) {
+      this.items.push({
+        id: 'grenade',
+        name: 'Grenade',
+        description: 'Blast radius 150 · hold G to throw',
+        cost: GRENADE_PRICE,
+        type: 'consumable',
+        action: (player: Player) => {
+          if (player.grenades >= GRENADE_MAX_INVENTORY) return false;
+          if (player.money < GRENADE_PRICE) return false;
+          player.money -= GRENADE_PRICE;
+          player.grenades += 1;
+          return true;
+        },
+      });
     }
 
     // Upgrades
@@ -161,7 +187,7 @@ export class Shop {
 
   draw(ctx: CanvasRenderingContext2D, player: Player, canAfford: (cost: number) => boolean): void {
     const panelW = 500;
-    const panelH = 480;
+    const panelH = 520;
     const px = CANVAS_WIDTH / 2 - panelW / 2;
     const py = CANVAS_HEIGHT / 2 - panelH / 2;
 
@@ -232,6 +258,11 @@ export class Shop {
           ctx.font = '13px monospace';
           ctx.fillText(`$${item.cost}`, px + panelW - 30, iy + 20);
         }
+      } else if (item.type === 'consumable') {
+        const full = player.grenades >= GRENADE_MAX_INVENTORY;
+        ctx.fillStyle = full ? '#4caf50' : canAfford(item.cost) ? COLORS.uiMoney : '#666';
+        ctx.font = 'bold 13px monospace';
+        ctx.fillText(`${player.grenades}/${GRENADE_MAX_INVENTORY}  $${item.cost}`, px + panelW - 30, iy + 20);
       } else {
         if (canAfford(item.cost)) {
           ctx.fillStyle = COLORS.uiMoney;
@@ -287,7 +318,7 @@ export class Shop {
     // Tap / click on an item row (buy) or the panel footer (close)
     if (clicked) {
       const panelW = 500;
-      const panelH = 480;
+      const panelH = 520;
       const px = CANVAS_WIDTH / 2 - panelW / 2;
       const py = CANVAS_HEIGHT / 2 - panelH / 2;
 

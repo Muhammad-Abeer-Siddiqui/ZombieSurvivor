@@ -47,6 +47,12 @@ export {
   HEALTH_REGEN_AMOUNT,
   SHIELD_COST,
   SHIELD_AMOUNT,
+  GRENADE_PRICE,
+  GRENADE_MAX_INVENTORY,
+  GRENADE_RADIUS,
+  GRENADE_MAX_DAMAGE,
+  GRENADE_MIN_DAMAGE,
+  GRENADE_FUSE,
 } from '@zombie-survivor/shared';
 
 // Canvas — client-only

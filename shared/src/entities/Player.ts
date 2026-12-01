@@ -33,6 +33,8 @@ export class Player extends Entity {
   money: number = 0;
   totalMoneyEarned: number = 0;
   wave: number = 1;
+  /** Grenades carried (single-player consumable; capped by GRENADE.maxInventory). */
+  grenades: number = 0;
 
   // Powerups
   speedBonus: number = 0;

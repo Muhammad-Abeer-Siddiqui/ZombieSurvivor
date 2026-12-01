@@ -167,6 +167,27 @@ export const RECIPES: Record<string, Recipe> = {
     tone(v, { type: 'square', freq: 520, freqEnd: 300, dur: 0.04, gain: 0.09 });
   },
 
+  // ================= Grenades =================
+  /** Pin pulled / grenade readied — a small metallic double click. */
+  grenadePin: (v) => {
+    noise(v, { dur: 0.02, gain: 0.18, type: 'highpass', freq: 3200 });
+    tone(v, { type: 'square', freq: 1400, freqEnd: 900, dur: 0.03, gain: 0.07, filter: 4000 });
+    tone(v, { type: 'triangle', freq: 1800, freqEnd: 1200, dur: 0.025, gain: 0.05, at: 0.06 });
+  },
+  /** Throw — air whooshing past the ear, short and directionless. */
+  grenadeThrow: (v) => {
+    noise(v, { dur: 0.26, gain: 0.22, type: 'lowpass', freq: 900, freqEnd: 220, q: 0.9, attack: 0.03 });
+    tone(v, { type: 'sine', freq: 320, freqEnd: 140, dur: 0.18, gain: 0.09 });
+  },
+  /** Detonation — crack, low boom and a tail of falling debris. */
+  explosion: (v) => {
+    noise(v, { dur: 0.9, gain: 0.85, type: 'lowpass', freq: 1400, freqEnd: 90, q: 0.7 });
+    noise(v, { dur: 0.06, gain: 0.4, type: 'highpass', freq: 2600 });
+    tone(v, { type: 'sine', freq: 96, freqEnd: 26, dur: 0.8, gain: 0.85 });
+    tone(v, { type: 'sawtooth', freq: 150, freqEnd: 40, dur: 0.35, gain: 0.22, filter: 500 });
+    noise(v, { dur: 0.5, gain: 0.14, type: 'bandpass', freq: 700, freqEnd: 200, q: 1.2, attack: 0.28 });
+  },
+
   // ================= Zombies =================
   zombieHit: (v) => {
     noise(v, { dur: 0.09, gain: 0.3, type: 'lowpass', freq: 900, freqEnd: 300, q: 2 });
