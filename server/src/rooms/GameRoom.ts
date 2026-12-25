@@ -4,7 +4,7 @@ import type { Client } from '@colyseus/core';
 const { Room } = colyseus;
 import {
   GameRoomState, PlayerSchema, ZombieSchema, CoinSchema, ProjectileSchema,
-  Player, PlayerInput,
+  Player, PlayerInput, sanitizePlayerInput,
   Zombie, Projectile, CoinPickup,
   CollisionSystem, AABB,
   SpawnSystem, DifficultySystem,
@@ -19,6 +19,11 @@ import {
   vec2, Vec2,
 } from '@zombie-survivor/shared';
 
+/** Seconds a player's last input keeps applying when no new packet arrives. */
+const INPUT_HOLD_TIME = 0.25;
+/** How far a client may claim to be from its server position when shooting. */
+const MAX_SHOT_OFFSET = 96;
+
 export class GameRoom extends Room<GameRoomState> {
   maxClients = 4;
 
@@ -30,10 +35,8 @@ export class GameRoom extends Room<GameRoomState> {
   private walls: AABB[] = [];
   private mapConfig!: MapConfig;
 
-  // Input queues per client
-  private inputQueues = new Map<string, PlayerInput[]>();
-  // Last processed input for each player (for shooting/reload state)
-  private lastInputs = new Map<string, PlayerInput>();
+  // Latest input per client. `age` is seconds since the packet arrived.
+  private inputs = new Map<string, { input: PlayerInput; age: number }>();
 
   // Systems
   private spawnSystem = new SpawnSystem();
@@ -73,13 +76,19 @@ export class GameRoom extends Room<GameRoomState> {
 
     // ---- Message handlers ----
 
-    this.onMessage('input', (client: Client, input: PlayerInput) => {
-      const queue = this.inputQueues.get(client.sessionId);
-      if (!queue) return;
-      queue.push(input);
-      this.lastInputs.set(client.sessionId, input);
-      // Keep only last 10
-      if (queue.length > 10) queue.splice(0, queue.length - 10);
+    this.onMessage('input', (client: Client, raw: unknown) => {
+      const input = sanitizePlayerInput(raw);
+      if (!input || !this.serverPlayers.has(client.sessionId)) return;
+      // Reload, weapon switch and a quick click are one-packet presses. If two packets land in
+      // the same tick, carry them over so the newer packet can't erase them.
+      const previous = this.inputs.get(client.sessionId);
+      if (previous && previous.age === 0) { // age 0 = no tick has used it yet
+        const waiting = previous.input;
+        input.shooting = input.shooting || waiting.shooting;
+        input.reloading = input.reloading || waiting.reloading;
+        if (input.switchToSlot === -1) input.switchToSlot = waiting.switchToSlot;
+      }
+      this.inputs.set(client.sessionId, { input, age: 0 });
     });
 
     this.onMessage('ready', (_client: Client) => {
@@ -88,15 +97,15 @@ export class GameRoom extends Room<GameRoomState> {
 
     this.onMessage('selectMap', (client: Client, mapIndex: number) => {
       // Host selects map (Phase 4)
-      if (mapIndex >= 0 && mapIndex < MAPS.length) {
+      if (Number.isInteger(mapIndex) && mapIndex >= 0 && mapIndex < MAPS.length) {
         // Store for when game starts
         (this as any).__selectedMap = MAPS[mapIndex].name;
       }
     });
 
     this.onMessage('startGame', (_client: Client) => {
-      // Force start (Phase 4: host only)
-      this.startGame();
+      // Only a waiting room can start; otherwise one player could reset a live match
+      if (this.state.status === 'waiting') this.startGame();
     });
 
     /** Tell one client whether their purchase was accepted (drives purchase audio). */
@@ -147,8 +156,6 @@ export class GameRoom extends Room<GameRoomState> {
   onJoin(client: Client, options?: { playerName?: string; playerColor?: string }): void {
     console.log(`[GameRoom] ${client.sessionId} joined`);
 
-    this.inputQueues.set(client.sessionId, []);
-
     // Place player near center (or map center if game already started)
     let spawnX: number, spawnY: number;
     if (this.mapConfig) {
@@ -159,20 +166,21 @@ export class GameRoom extends Room<GameRoomState> {
       spawnY = 25 * TILE_SIZE + (Math.random() - 0.5) * 64;
     }
     const player = new Player(spawnX, spawnY);
+    if (this.state.status === 'playing') player.setWave(this.state.wave);
     this.serverPlayers.set(client.sessionId, player);
 
     const ps = new PlayerSchema();
     ps.x = spawnX;
     ps.y = spawnY;
-    ps.name = options?.playerName || `Player ${this.serverPlayers.size}`;
-    ps.color = options?.playerColor || '#e53935';
+    ps.name = String(options?.playerName ?? '').trim().slice(0, 20) || `Player ${this.serverPlayers.size}`;
+    const color = String(options?.playerColor ?? '');
+    ps.color = /^#[0-9a-f]{6}$/i.test(color) ? color : '#e53935';
     this.state.players.set(client.sessionId, ps);
   }
 
   onLeave(client: Client, _consented: boolean): void {
     console.log(`[GameRoom] ${client.sessionId} left`);
-    this.inputQueues.delete(client.sessionId);
-    this.lastInputs.delete(client.sessionId);
+    this.inputs.delete(client.sessionId);
     this.serverPlayers.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
 
@@ -190,7 +198,10 @@ export class GameRoom extends Room<GameRoomState> {
   private startGame(): void {
     const mapName = (this as any).__selectedMap;
     const found = MAPS.find(m => m.name === mapName);
-    this.mapConfig = found || MAPS[0];
+    const baseMap = found || MAPS[0];
+    // Own copy of the tiles: MAPS is shared by every room on this server, so
+    // generating into it would swap the map under other running matches.
+    this.mapConfig = { ...baseMap, tiles: baseMap.tiles.map(row => [...row]) };
 
     // Generate deterministic map tiles with a seed shared to all clients
     const mapSeed = Math.floor(Math.random() * 2147483647);
@@ -205,7 +216,7 @@ export class GameRoom extends Room<GameRoomState> {
     this.state.status = 'playing';
     this.state.mapWidth = this.mapConfig.width;
     this.state.mapHeight = this.mapConfig.height;
-    this.state.mapIndex = MAPS.indexOf(this.mapConfig);
+    this.state.mapIndex = MAPS.indexOf(baseMap);
     this.state.mapSeed = mapSeed;
 
     this.spawnSystem.reset();
@@ -296,17 +307,28 @@ export class GameRoom extends Room<GameRoomState> {
     for (const [sessionId, player] of this.serverPlayers) {
       if (!player.alive) continue;
 
-      const queue = this.inputQueues.get(sessionId);
-      if (!queue || queue.length === 0) continue;
+      const entry = this.inputs.get(sessionId);
+      const input = entry?.input ?? sanitizePlayerInput({ aimAngle: player.angle })!;
+      if (entry) {
+        // Packets don't line up with ticks, so a held key keeps applying across
+        // short gaps. After a longer gap (paused, lagging out) the player stops.
+        if (entry.age > INPUT_HOLD_TIME) {
+          input.moveX = 0;
+          input.moveY = 0;
+          input.shooting = false;
+          input.sprinting = false;
+        }
+        entry.age += dt;
+      }
 
-      // Take the most recent input (skip stale queued inputs)
-      const input = queue.pop()!;
-      queue.length = 0; // discard older inputs
-      this.lastInputs.set(sessionId, input);
-
-      // Walls are passed in so the authoritative move is swept, not
+      // Runs every tick, input or not, so reloads, regen and invincibility keep
+      // counting. Walls are passed in so the authoritative move is swept, not
       // teleported-then-corrected — fast players can't cross a wall.
       player.updateFromInput(dt, input, this.walls);
+
+      // One-packet presses are consumed by the tick that used them
+      input.reloading = false;
+      input.switchToSlot = -1;
     }
   }
 
@@ -314,10 +336,17 @@ export class GameRoom extends Room<GameRoomState> {
     for (const [sessionId, player] of this.serverPlayers) {
       if (!player.alive) continue;
 
-      const lastInput = this.lastInputs.get(sessionId);
-      const isShooting = lastInput ? lastInput.shooting : false;
+      const input = this.inputs.get(sessionId)?.input;
+      if (!input?.shooting) continue;
 
-      const newProjectiles = player.tryShoot(isShooting, sessionId, lastInput?.predictedX, lastInput?.predictedY);
+      // Fire from where the player sees themselves, unless that is too far from
+      // the server position or on the other side of a wall.
+      const { x, y } = player.pos;
+      const trusted = Math.hypot(input.predictedX - x, input.predictedY - y) <= MAX_SHOT_OFFSET
+        && CollisionSystem.hasLineOfSight(x, y, input.predictedX, input.predictedY, this.walls);
+      const newProjectiles = player.tryShoot(
+        true, sessionId, trusted ? input.predictedX : x, trusted ? input.predictedY : y,
+      );
       if (newProjectiles.length > 0) {
         this.serverProjectiles.push(...newProjectiles);
       }
@@ -398,18 +427,15 @@ export class GameRoom extends Room<GameRoomState> {
     CollisionSystem.processProjectileWallCollision(this.serverProjectiles, this.walls, dt);
 
     // Projectile vs zombies (get kill credits)
-    const killedZombies = CollisionSystem.processProjectileHits(this.serverProjectiles, this.serverZombies);
+    const killers = new Map<Zombie, string>();
+    const killedZombies = CollisionSystem.processProjectileHits(
+      this.serverProjectiles, this.serverZombies,
+      (zombie, projectile) => { if (!zombie.alive) killers.set(zombie, projectile.ownerId); },
+    );
 
     // Assign kill credits and coin drops
     for (const zombie of killedZombies) {
-      // Find who killed this zombie by checking projectile owner
-      let killerId: string | null = null;
-      for (const proj of this.serverProjectiles) {
-        if (proj.hitEntities.has(zombie.config.id + '_' + zombie.pos.x + '_' + zombie.pos.y)) {
-          killerId = proj.ownerId;
-          break;
-        }
-      }
+      const killerId = killers.get(zombie);
 
       // Credit the killer, or fallback to nearest alive player
       const recipient = killerId && this.serverPlayers.has(killerId)
@@ -515,6 +541,8 @@ export class GameRoom extends Room<GameRoomState> {
       ps.weaponMaxAmmo = weapon.config.magazineSize;
       ps.weaponCount = player.weapons.length;
       ps.weaponIndex = player.currentWeaponIndex;
+      ps.weaponIds = player.weapons.map(w => w.config.id).join(',');
+      ps.speed = player.speed;
     }
     // Remove stale player states
     for (const sid of this.state.players.keys()) {

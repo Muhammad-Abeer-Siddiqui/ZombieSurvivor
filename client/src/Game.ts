@@ -10,7 +10,7 @@ import {
   MAPS, MapConfig, regenerateTiles,
   GameRoomState,
   angleBetween,
-  PLAYER_SPEED, PLAYER_SIZE,
+  PLAYER_SIZE,
   TILE_SIZE, WAVE_DURATION,
 } from '@zombie-survivor/shared';
 import { ParticleSystem } from './systems/ParticleSystem';
@@ -138,6 +138,9 @@ export class Game {
   private mpPredictedY: number = 0;
   private mpPredictedAngle: number = 0;
   private mpLastWave: number = 0;
+  /** Seconds since the local player last pressed a movement key */
+  private mpIdleTime: number = 0;
+  private mpLastWeaponName: string = '';
 
   // Room system state
   private mpMenuMode: 'create' | 'join' = 'create';
@@ -212,45 +215,7 @@ export class Game {
 
       // Transition lobby → playing when server starts game
       if (state.status === 'playing' && this.state === GameState.MultiplayerLobby) {
-        const map = MAPS[state.mapIndex] || this.findMapForState(state);
-        this.currentMap = map;
-        // Regenerate tiles using the server's seed so all clients see the same map
-        if (state.mapSeed && state.mapSeed !== 0) {
-          regenerateTiles(map, state.mapSeed);
-        }
-        this.walls = CollisionSystem.getWallRects(map.tiles, map.width, map.height);
-        this.mySessionId = this.networkManager.sessionId;
-        this.camera.pos = { x: state.mapWidth * 16, y: state.mapHeight * 16 };
-        this.camera.setZoom(1);
-        this.mpLastWave = 0;
-        // Reset particle system for new game
-        this.mpParticleSystem.clear();
-        this.prevMpZombieKeys.clear();
-        this.mpZombieData.clear();
-        this.interpolator.clear();
-        this.mpTime = 0;
-        this.state = GameState.MultiplayerPlaying;
-        // Reset client-side prediction for the new game
-        this.mpPredictedX = 0;
-        this.mpPredictedY = 0;
-        this.mpPredictedAngle = 0;
-
-        // Grenades are single-player only in this phase — keep them out of the
-        // multiplayer shop so nobody can buy an item the server will reject.
-        this.shop.grenadesAllowed = false;
-        this.shop.buildItems();
-
-        // Reset multiplayer audio edge-detection
-        this.mpLastHealth = -1;
-        this.mpLastAlive = true;
-        this.mpLastAmmo = -1;
-        this.mpLastWeaponIndex = -1;
-        this.mpLastReloading = false;
-        this.mpEmptyTimer = 0;
-        this.mpSeenProjectiles.clear();
-        this.mpPrevZombieHealth.clear();
-        this.mpPrevCoinPos.clear();
-        this.footstepTimer = 0;
+        this.enterMultiplayerMatch(state);
       }
 
       // Game over in multiplayer
@@ -281,7 +246,13 @@ export class Game {
       } else if (status.error) {
         this.connectionMessage = `Connection failed: ${status.error}`;
       } else {
-        this.connectionMessage = 'Disconnected';
+        // Leaving on purpose removes this listener, so the connection was lost
+        if (this.inMultiplayerRoom()) {
+          this.leaveMultiplayer();
+          this.mpMenuMode = 'create';
+          this.state = GameState.MultiplayerMenu;
+        }
+        this.connectionMessage = 'Failed: lost connection to the game server';
       }
     };
 
@@ -298,6 +269,73 @@ export class Game {
 
     // Support invite links: /?room=ABC123 opens the join screen pre-filled
     this.applyInviteFromUrl();
+  }
+
+  /** Switch from the lobby into a running match, using the server's map */
+  private enterMultiplayerMatch(state: GameRoomState): void {
+    const map = MAPS[state.mapIndex] || this.findMapForState(state);
+    this.currentMap = map;
+    // Regenerate tiles using the server's seed so all clients see the same map
+    if (state.mapSeed && state.mapSeed !== 0) {
+      regenerateTiles(map, state.mapSeed);
+    }
+    this.walls = CollisionSystem.getWallRects(map.tiles, map.width, map.height);
+    this.mySessionId = this.networkManager.sessionId;
+    this.camera.pos = { x: state.mapWidth * 16, y: state.mapHeight * 16 };
+    this.camera.setZoom(1);
+    this.mpLastWave = 0;
+    // Reset particle system for new game
+    this.mpParticleSystem.clear();
+    this.prevMpZombieKeys.clear();
+    this.mpZombieData.clear();
+    this.interpolator.clear();
+    this.mpTime = 0;
+    this.state = GameState.MultiplayerPlaying;
+    // Reset client-side prediction for the new game
+    this.mpPredictedX = 0;
+    this.mpPredictedY = 0;
+    this.mpPredictedAngle = 0;
+
+    // Grenades are single-player only in this phase — keep them out of the
+    // multiplayer shop so nobody can buy an item the server will reject.
+    this.shop.grenadesAllowed = false;
+    this.shop.buildItems();
+
+    // Reset multiplayer audio edge-detection
+    this.mpLastHealth = -1;
+    this.mpLastAlive = true;
+    this.mpLastAmmo = -1;
+    this.mpLastWeaponIndex = -1;
+    this.mpLastReloading = false;
+    this.mpEmptyTimer = 0;
+    this.mpSeenProjectiles.clear();
+    this.mpPrevZombieHealth.clear();
+    this.mpPrevCoinPos.clear();
+    this.footstepTimer = 0;
+    this.inputCollector.reset();
+    this.mpIdleTime = 0;
+    this.mpLastWeaponName = '';
+    this.shop.active = false;
+  }
+
+  /** Disconnect and drop every trace of the match, whichever screen it ends from */
+  private leaveMultiplayer(): void {
+    this.networkManager.dispose();
+    this.mpState = null;
+    this.mpLastWave = 0;
+    this.mpConnecting = false;
+    this.connectionMessage = '';
+    this.shop.active = false;
+    this.interpolator.clear();
+    this.setInviteRoomInUrl(null);
+  }
+
+  /** True while on any screen that belongs to a live room */
+  private inMultiplayerRoom(): boolean {
+    if (this.state === GameState.MultiplayerLobby || this.state === GameState.MultiplayerPlaying) return true;
+    const paused = this.state === GameState.Paused ||
+      (this.state === GameState.AudioSettings && this.audioSettingsReturnState === GameState.Paused);
+    return paused && this.prePauseState === GameState.MultiplayerPlaying;
   }
 
   start(): void {
@@ -455,6 +493,8 @@ export class Game {
 
     if (result === 'start') {
       this.audio.play('uiClick');
+      // Fresh layouts every run, with the spawn area and unreachable pockets fixed up
+      for (const map of MAPS) regenerateTiles(map, Math.floor(Math.random() * 2147483647));
       this.mapSelect.reset();
       this.state = GameState.MapSelect;
     } else if (result === 'audio') {
@@ -462,6 +502,7 @@ export class Game {
     } else if (result === 'multiplayer') {
       this.audio.play('uiClick');
       // Reset room UI state
+      this.connectionMessage = '';
       this.mpMenuMode = 'create';
       this.mpPlayerName = '';
       this.mpPlayerColor = PLAYER_COLORS[0];
@@ -552,11 +593,7 @@ export class Game {
     }
     this.audio.play('uiClick');
     // Quitting a multiplayer match also disconnects from the room
-    if (this.prePauseState === GameState.MultiplayerPlaying) {
-      this.networkManager.dispose();
-      this.mpState = null;
-      this.mpLastWave = 0;
-    }
+    if (this.prePauseState === GameState.MultiplayerPlaying) this.leaveMultiplayer();
     this.state = GameState.Menu;
   }
 
@@ -605,10 +642,7 @@ export class Game {
         const my = this.input.mousePos.y;
         if (mx >= cx - 140 && mx <= cx + 140 && my >= btnY && my <= btnY + 50) {
           this.audio.play('uiClick');
-          this.networkManager.dispose();
-          this.mpState = null;
-          this.mpLastWave = 0;
-          this.setInviteRoomInUrl(null);
+          this.leaveMultiplayer();
           this.state = GameState.Menu;
           return;
         }
@@ -700,6 +734,11 @@ export class Game {
   }
 
   private connectMultiplayer(): void {
+    if (this.mpConnecting) return; // a second click would open a second room
+    if (this.mpMenuMode === 'join' && !this.mpRoomCode.trim()) {
+      this.connectionMessage = 'Enter a room code first';
+      return;
+    }
     this.mpConnecting = true;
     this.connectionMessage = 'Connecting...';
 
@@ -708,6 +747,8 @@ export class Game {
         playerName: this.mpPlayerName || 'Player',
         playerColor: this.mpPlayerColor,
       }).then(() => {
+        // The player backed out while we were connecting
+        if (this.state !== GameState.MultiplayerMenu) return this.leaveMultiplayer();
         this.mpConnecting = false;
         this.mySessionId = this.networkManager.sessionId;
         this.state = GameState.MultiplayerLobby;
@@ -719,10 +760,12 @@ export class Game {
         this.mpConnecting = false;
       });
     } else {
-      this.networkManager.joinRoomById(this.mpRoomCode, {
+      this.networkManager.joinRoomById(this.mpRoomCode.trim(), {
         playerName: this.mpPlayerName || 'Player',
         playerColor: this.mpPlayerColor,
       }).then(() => {
+        // The player backed out while we were connecting
+        if (this.state !== GameState.MultiplayerMenu) return this.leaveMultiplayer();
         this.mpConnecting = false;
         this.mySessionId = this.networkManager.sessionId;
         this.state = GameState.MultiplayerLobby;
@@ -825,14 +868,8 @@ export class Game {
 
     // ENTER also triggers the button
     if (this.input.isPressed('Enter')) {
-      if (this.mpMenuMode === 'join' && !this.mpRoomCode.trim()) {
-        this.connectionMessage = 'Enter a room code first';
-        return;
-      }
-      if (this.mpMenuMode === 'create' || this.mpRoomCode.trim()) {
-        this.input.stopTextCapture();
-        this.connectMultiplayer();
-      }
+      this.input.stopTextCapture();
+      this.connectMultiplayer();
     }
   }
 
@@ -906,8 +943,8 @@ export class Game {
     const swatchStartX = cx - ((PLAYER_COLORS.length * 36) / 2);
     ctx.fillStyle = '#888';
     ctx.font = '14px monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText('Color:', cx - 130, swatchY + 20);
+    ctx.textAlign = 'right';
+    ctx.fillText('Color:', swatchStartX - 6, swatchY + 20);
     for (let i = 0; i < PLAYER_COLORS.length; i++) {
       const sx = swatchStartX + i * 36;
       ctx.fillStyle = PLAYER_COLORS[i];
@@ -933,7 +970,7 @@ export class Game {
     ctx.fillText(btnLabel, cx, btnY + 32);
 
     // Connection / invite message
-    if (this.connectionMessage) {
+    if (this.connectionMessage && !this.mpConnecting) {
       ctx.fillStyle = this.connectionMessage.startsWith('Failed') ? '#ef5350' : '#8bc34a';
       ctx.font = '12px monospace';
       ctx.textAlign = 'center';
@@ -958,10 +995,14 @@ export class Game {
   private updateMultiplayerLobby(): void {
     if (this.input.isPressed('Escape')) {
       this.audio.play('uiClose');
-      this.networkManager.dispose();
-      this.mpConnecting = false;
-      this.setInviteRoomInUrl(null);
+      this.leaveMultiplayer();
       this.state = GameState.Menu;
+      return;
+    }
+
+    // Joining a match already in progress: don't wait for the next state change
+    if (this.mpState?.status === 'playing') {
+      this.enterMultiplayerMatch(this.mpState);
       return;
     }
 
@@ -1070,6 +1111,7 @@ export class Game {
     // START GAME button
     if (this.mpState && this.mpState.players.size > 0) {
       const btnY = CANVAS_HEIGHT - 200;
+      ctx.textAlign = 'center';
       const isPlaying = this.mpState.status === 'playing';
 
       if (isPlaying) {
@@ -1095,6 +1137,14 @@ export class Game {
   private updateMultiplayerPlaying(dt: number): void {
     if (!this.mpState) return;
 
+    // Checked here as well as on state changes, because the match can end while
+    // the pause menu is open and the server sends nothing after that.
+    if (this.mpState.status === 'gameover') {
+      this.shop.active = false;
+      this.state = GameState.GameOver;
+      return;
+    }
+
     // Mobile pause button → pause overlay (Escape would disconnect in MP)
     if (this.input.isPressed('TouchPause')) {
       this.audio.play('pause');
@@ -1103,12 +1153,11 @@ export class Game {
       return;
     }
 
-    // Press Escape to disconnect and return to menu
-    if (this.input.isPressed('Escape')) {
+    // Press Escape to disconnect and return to menu (with the shop open it
+    // only closes the shop, further down)
+    if (this.input.isPressed('Escape') && !this.shop.active) {
       this.audio.play('uiClose');
-      this.networkManager.dispose();
-      this.interpolator.clear();
-      this.setInviteRoomInUrl(null);
+      this.leaveMultiplayer();
       this.state = GameState.Menu;
       return;
     }
@@ -1149,11 +1198,12 @@ export class Game {
       const input = this.inputCollector.collect(
         this.input, this.camera,
         { x: this.mpPredictedX, y: this.mpPredictedY },
+        this.shop.active,
       );
 
       // Client-side prediction: move locally EVERY frame for smooth feel
       // Use the SAME speed as the server to prevent desync
-      let moveSpeed = PLAYER_SPEED;
+      let moveSpeed = localPlayer.speed;
       if (input.sprinting && localPlayer.sprintTimer > 0) {
         moveSpeed *= 1.6; // match server's sprintSpeedMultiplier
       }
@@ -1208,11 +1258,14 @@ export class Game {
         this.mpPredictedX += driftX * 0.1;
         this.mpPredictedY += driftY * 0.1;
       }
-
-      // Sync Schema to predicted so other local code (HUD, shop) sees correct position
-      localPlayer.x = this.mpPredictedX;
-      localPlayer.y = this.mpPredictedY;
-      localPlayer.angle = this.mpPredictedAngle;
+      // Standing still there is no latency offset to preserve, so settle exactly
+      // where the server (and everyone else) has us.
+      this.mpIdleTime = input.moveX !== 0 || input.moveY !== 0 ? 0 : this.mpIdleTime + dt;
+      if (this.mpIdleTime > 0.3) {
+        const settle = Math.min(1, dt * 8);
+        this.mpPredictedX += (localPlayer.x - this.mpPredictedX) * settle;
+        this.mpPredictedY += (localPlayer.y - this.mpPredictedY) * settle;
+      }
 
       // === Weapon audio (local player) ===
       // A shot is confirmed by the server decrementing the magazine, so the
@@ -1221,9 +1274,16 @@ export class Game {
         this.audio.play('weaponSwitch');
       }
       this.mpLastWeaponIndex = localPlayer.weaponIndex;
-      if (this.mpLastAmmo >= 0 && localPlayer.weaponAmmo < this.mpLastAmmo) {
+      // Same weapon only: switching to a smaller magazine is not a shot
+      if (this.mpLastWeaponName === localPlayer.weaponName && localPlayer.weaponAmmo < this.mpLastAmmo) {
         this.audio.weaponShotByName(localPlayer.weaponName);
+        this.mpParticleSystem.muzzleFlash(
+          this.mpPredictedX + Math.cos(this.mpPredictedAngle) * PLAYER_SIZE * 1.5,
+          this.mpPredictedY + Math.sin(this.mpPredictedAngle) * PLAYER_SIZE * 1.5,
+          this.mpPredictedAngle,
+        );
       }
+      this.mpLastWeaponName = localPlayer.weaponName;
       this.mpLastAmmo = localPlayer.weaponAmmo;
       if (localPlayer.weaponReloading !== this.mpLastReloading) {
         this.audio.play(localPlayer.weaponReloading ? 'reloadStart' : 'reloadEnd');
@@ -1240,6 +1300,7 @@ export class Game {
       if (this.mpInputTimer <= 0) {
         this.mpInputTimer = this.MP_INPUT_INTERVAL;
         this.networkManager.sendInput(input);
+        this.inputCollector.markSent();
       }
 
       // Camera follows local player
@@ -1247,7 +1308,7 @@ export class Game {
 
       // === Particle effects ===
       // Trail particles when moving
-      const moveDir = this.input.getMovementDir();
+      const moveDir = { x: input.moveX, y: input.moveY };
       if (moveDir.x !== 0 || moveDir.y !== 0) {
         const isSprinting = this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
         this.mpParticleSystem.emit(
@@ -1261,14 +1322,6 @@ export class Game {
             lifetime: isSprinting ? 0.5 : 0.3,
             spread: isSprinting ? 0.5 : 0.3,
           },
-        );
-      }
-      // Muzzle flash on shoot
-      if (this.input.justClicked) {
-        this.mpParticleSystem.muzzleFlash(
-          this.mpPredictedX + Math.cos(this.mpPredictedAngle) * PLAYER_SIZE * 1.5,
-          this.mpPredictedY + Math.sin(this.mpPredictedAngle) * PLAYER_SIZE * 1.5,
-          this.mpPredictedAngle,
         );
       }
 
@@ -1488,7 +1541,10 @@ export class Game {
       if (!ps.alive) continue;
       const isLocal = sessionId === this.mySessionId;
       if (isLocal) {
-        this.multiplayerRenderer.drawPlayer(ctx, ps, true);
+        this.multiplayerRenderer.drawPlayer(ctx, {
+          x: this.mpPredictedX, y: this.mpPredictedY, angle: this.mpPredictedAngle,
+          scale: ps.scale, color: ps.color, name: ps.name,
+        }, true);
         continue;
       }
       const transform = this.interpolator.sample(`p:${sessionId}`, renderTime);
@@ -1611,11 +1667,9 @@ export class Game {
       reloadTimer: ps.weaponReloadTimer,
       config: { name: ps.weaponName || 'Pistol', magazineSize: ps.weaponMaxAmmo || 15, reloadTime: ps.weaponReloadDuration || 1, ammo: 0 },
     };
-    // Build weapons array matching HUD's slot display expectations
-    const weapons: any[] = [weaponObj];
-    if (ps.weaponCount > 1) {
-      weapons.push({ ...weaponObj, config: { ...weaponObj.config, name: 'Secondary' } });
-    }
+    // One entry per owned slot; only the held weapon has live ammo data
+    const weapons: any[] = ps.weaponIds.split(',').map((id, i) =>
+      i === ps.weaponIndex ? weaponObj : { config: { id } });
     return {
       health: ps.health,
       maxHealth: ps.maxHealth,
@@ -1637,19 +1691,9 @@ export class Game {
 
   /** Wrap a PlayerSchema into a Player-like object for the Shop */
   private adaptPlayerForShop(ps: import('@zombie-survivor/shared').PlayerSchema): any {
-    // Determine weapon IDs the player owns: we know pistol (always owned)
-    // and the current weapon (ps.weaponName). weaponCount tells us quantity
-    // but not IDs, so for secondary weapons we just track the current one.
-    const ownedIds = new Set<string>(['pistol']);
-    if (ps.weaponName) {
-      // Map display name to weapon ID via a reverse lookup
-      const NAME_TO_ID: Record<string, string> = { 'Pistol': 'pistol', 'Shotgun': 'shotgun', 'SMG': 'smg', 'Rifle': 'rifle' };
-      const id = NAME_TO_ID[ps.weaponName];
-      if (id) ownedIds.add(id);
-    }
     return {
       money: ps.money,
-      weapons: Array.from(ownedIds).map(id => ({ config: { id } })),
+      weapons: ps.weaponIds.split(',').map(id => ({ config: { id } })),
     };
   }
 
@@ -1727,7 +1771,7 @@ export class Game {
         moveX: moveDir.x,
         moveY: moveDir.y,
         aimAngle,
-        shooting: this.input.mouseDown,
+        shooting: this.input.mouseDown || this.input.justClicked,
         sprinting: this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight'),
         reloading: this.input.isPressed('KeyR'),
         switchToSlot: this.input.isPressed('Digit1') ? 0 : this.input.isPressed('Digit2') ? 1 : -1,
@@ -1756,7 +1800,7 @@ export class Game {
       // Shooting — sound only when a shot actually leaves the barrel, so
       // holding the button during cooldown / an empty mag stays quiet.
       const weaponBeforeShot = this.player.currentWeapon;
-      const newProjectiles = this.player.tryShoot(this.input.mouseDown);
+      const newProjectiles = this.player.tryShoot(playerInput.shooting);
       if (newProjectiles.length > 0) {
         this.audio.weaponShot(weaponBeforeShot.config.id);
         this.projectiles.push(...newProjectiles);
@@ -1795,7 +1839,10 @@ export class Game {
     // Update zombies
     for (const z of this.zombies) {
       if (z.alive) {
-        const damageEvents = z.updateServer(dt, this.player.pos, this.player.size, this.walls);
+        const damageEvents = z.updateServer(dt, this.player.pos, this.player.size, this.walls,
+          // Tiles let zombies walk around walls, as they do in multiplayer
+          this.currentMap.tiles, this.walls, this.currentMap.width, this.currentMap.height,
+        );
         for (const event of damageEvents) {
           // Extra LoS safety: don't apply damage if a wall is between zombie and player
           if (!CollisionSystem.hasLineOfSight(z.pos.x, z.pos.y, this.player.pos.x, this.player.pos.y, this.walls, false, false)) {
@@ -1875,6 +1922,7 @@ export class Game {
       if (coin.alive) {
         coin.update(dt);
         coin.applyMagnet(dt, this.player.pos);
+        CollisionSystem.resolveWallCollision(coin, this.walls);
         if (coin.canCollect(this.player.pos, this.player.size)) {
           this.player.addMoney(coin.value);
           this.audio.play('coin');
@@ -2075,6 +2123,7 @@ export class Game {
     this.grenadeSystem.clear();
     this.cancelGrenadeAim();
     this.explosions = [];
+    this.shop.active = false;
     this.shop.grenadesAllowed = true;
     this.shop.buildItems();
     this.spawnSystem.reset();

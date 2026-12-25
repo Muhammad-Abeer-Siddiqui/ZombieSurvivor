@@ -17,6 +17,9 @@ export interface MapConfig {
 export const TILE_EMPTY = 0;
 export const TILE_WALL = 1;
 
+/** Tiles kept wall-free in every direction around the map center (player spawn). */
+const SPAWN_CLEAR_TILES = 3;
+
 function createMap(width: number, height: number, wallDensity: number): number[][] {
   const tiles: number[][] = [];
   for (let y = 0; y < height; y++) {
@@ -112,6 +115,15 @@ export function regenerateTiles(map: MapConfig, seed: number): void {
   for (let y = 0; y < height; y++) {
     map.tiles[y][0] = TILE_WALL;
     map.tiles[y][width - 1] = TILE_WALL;
+  }
+
+  // Players start around the center, so that area must never contain a wall.
+  const cx = Math.floor(width / 2);
+  const cy = Math.floor(height / 2);
+  for (let y = cy - SPAWN_CLEAR_TILES; y <= cy + SPAWN_CLEAR_TILES; y++) {
+    for (let x = cx - SPAWN_CLEAR_TILES; x <= cx + SPAWN_CLEAR_TILES; x++) {
+      map.tiles[y][x] = TILE_EMPTY;
+    }
   }
 
   // Remove enclosed pockets after generation

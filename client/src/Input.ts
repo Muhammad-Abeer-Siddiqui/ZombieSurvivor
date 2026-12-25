@@ -59,8 +59,10 @@ export class Input {
   private joyTouchId: number | null = null;
   private aimTouchId: number | null = null;
   private sprintTouchId: number | null = null;
-  /** Touch-injected one-frame presses (reload, weapon, shop, pause, ...) */
+  /** Key presses since the last frame, plus touch-injected ones (reload, weapon, shop, pause, ...) */
   private pendingPresses: string[] = [];
+  /** A mouse press since the last frame, even if already released */
+  private pendingClick: boolean = false;
   /** Maps button id → active touch identifier so highlight clears on release */
   private buttonTouchMap: Map<string, number> = new Map();
   /** Hidden DOM input used to summon the soft keyboard for text fields on mobile */
@@ -78,6 +80,8 @@ export class Input {
     window.addEventListener('keydown', (e) => {
       // If in text mode, capture character input
       if (this.textMode) {
+        // Let Ctrl/Cmd+V through to the paste listener below
+        if (e.ctrlKey || e.metaKey) return;
         if (this.textInputEl) {
           // Mobile: the DOM input handles characters; we only handle confirm/cancel
           if (e.key === 'Enter') {
@@ -124,6 +128,8 @@ export class Input {
       }
 
       this.keys.add(e.code);
+      // Queue the press itself, so a tap shorter than one frame still counts
+      if (!e.repeat) this.pendingPresses.push(e.code);
       // Only prevent default for game keys (not F12/dev tools/other browser keys)
       const gameKeys = ['KeyW','KeyA','KeyS','KeyD','KeyB','KeyP','KeyR','KeyE','KeyF',
         'Digit1','Digit2','ShiftLeft','ShiftRight',
@@ -131,6 +137,18 @@ export class Input {
       if (gameKeys.includes(e.code)) {
         e.preventDefault();
       }
+    });
+    window.addEventListener('paste', (e) => {
+      if (!this.textMode || this.textInputEl) return;
+      const text = (e.clipboardData?.getData('text') ?? '').replace(/\s+/g, ' ').trim();
+      this.textBuffer = (this.textBuffer + text).slice(0, 20);
+      e.preventDefault();
+    });
+    // Key-up and mouse-up never arrive while another window has focus, which
+    // would leave the player walking or shooting on their own.
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.mouseDown = false;
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
@@ -142,7 +160,11 @@ export class Input {
       this.mousePos = this.clientToCanvas(e.clientX, e.clientY);
     });
     window.addEventListener('mousedown', (e) => {
-      if (e.button === 0) { this.mouseDown = true; e.preventDefault(); }
+      if (e.button !== 0) return;
+      this.mousePos = this.clientToCanvas(e.clientX, e.clientY);
+      this.mouseDown = true;
+      this.pendingClick = true;
+      e.preventDefault();
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button === 0) this.mouseDown = false;
@@ -343,14 +365,15 @@ export class Input {
     }
     this.prevKeys = new Set(this.keys);
 
-    // Merge touch-injected one-frame presses
+    // Merge queued one-frame presses
     for (const code of this.pendingPresses) {
       this.keyPressedThisFrame.add(code);
     }
     this.pendingPresses.length = 0;
 
     // Track justClicked
-    this.justClicked = this.mouseDown && !this.prevMouseDown;
+    this.justClicked = this.pendingClick || (this.mouseDown && !this.prevMouseDown);
+    this.pendingClick = false;
     this.prevMouseDown = this.mouseDown;
   }
 

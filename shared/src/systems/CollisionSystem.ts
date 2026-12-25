@@ -188,12 +188,12 @@ export class CollisionSystem {
    * Returns list of killed zombies.
    * `onHit` fires once per zombie per projectile that connects, after damage is
    * applied — the client uses it for hit/death audio without re-scanning
-   * health. The server passes nothing and is unaffected.
+   * health, and the server uses it to credit kills to the bullet's owner.
    */
   static processProjectileHits(
     projectiles: Projectile[],
     zombies: Zombie[],
-    onHit?: (zombie: Zombie) => void,
+    onHit?: (zombie: Zombie, projectile: Projectile) => void,
   ): Zombie[] {
     const killed: Zombie[] = [];
 
@@ -220,7 +220,7 @@ export class CollisionSystem {
             p.alive = false;
           }
 
-          onHit?.(z);
+          onHit?.(z, p);
 
           if (!z.alive) {
             killed.push(z);

@@ -87,15 +87,18 @@ export class HUD {
     const x = CANVAS_WIDTH / 2;
 
     const weapon = player.currentWeapon;
-    const slotText = `[1${player.weapons.length > 1 ? `/${weapon === player.weapons[0] ? '2' : '1'}` : ''}]`;
+    // Slot number is also the key that selects it
+    const slotText = player.weapons.length > 1
+      ? `[${player.currentWeaponIndex + 1}/${player.weapons.length}]`
+      : '[1]';
     const text = `${weapon.config.name} ${slotText}  ${weapon.currentAmmo}/${weapon.config.magazineSize}`;
 
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.font = 'bold 14px monospace'; // set before measuring
     const textWidth = ctx.measureText(text).width;
     ctx.fillRect(x - textWidth / 2 - 10, y - 5, textWidth + 20, 25);
 
     ctx.fillStyle = COLORS.uiAccent;
-    ctx.font = 'bold 14px monospace';
     ctx.textAlign = 'center';
     ctx.fillText(text, x, y + 14);
   }
@@ -152,6 +155,9 @@ export class HUD {
 
   /** Grenade count as filled/empty slots, with a hint while one is being readied. */
   private drawGrenades(ctx: CanvasRenderingContext2D, player: Player): void {
+    // Multiplayer has no grenades yet, so don't advertise them there
+    if (player.grenades === undefined) return;
+
     const x = 20;
     const y = 78;
     const slot = 9;
@@ -209,5 +215,6 @@ export class HUD {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('R', cx, cy);
+    ctx.textBaseline = 'alphabetic'; // everything else on the canvas expects this
   }
 }

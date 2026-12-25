@@ -24,6 +24,10 @@ export class PlayerSchema extends Schema {
   @type('number') weaponMaxAmmo: number = 0;
   @type('number') weaponCount: number = 1;
   @type('number') weaponIndex: number = 0;
+  /** Owned weapon IDs in slot order, comma separated (e.g. "pistol,smg") */
+  @type('string') weaponIds: string = 'pistol';
+  /** Walk speed including upgrades, so client prediction matches the server */
+  @type('number') speed: number = 200;
 }
 
 export class ZombieSchema extends Schema {

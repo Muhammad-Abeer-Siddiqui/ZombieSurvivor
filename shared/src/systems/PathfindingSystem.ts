@@ -180,6 +180,8 @@ export class PathfindingSystem {
 
         // Calculate movement cost
         const isDiagonal = dx !== 0 && dy !== 0;
+        // A body can't squeeze diagonally past a wall corner, so don't route through one.
+        if (isDiagonal && (tiles[current.y][nx] !== TILE_EMPTY || tiles[ny][current.x] !== TILE_EMPTY)) continue;
         const moveCost = isDiagonal ? diagonalCost : 1;
         const tentativeG = current.g + moveCost;
 

@@ -25,6 +25,37 @@ export interface PlayerInput {
   predictedY: number;
 }
 
+/**
+ * Turn whatever a client sent into a safe PlayerInput, or null if it is not an
+ * input at all. The server must never simulate raw network data: a missing
+ * field crashes the process, and an oversized move vector is a teleport.
+ */
+export function sanitizePlayerInput(raw: unknown): PlayerInput | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+  let moveX = num(r.moveX);
+  let moveY = num(r.moveY);
+  const len = Math.hypot(moveX, moveY);
+  if (len > 1) {
+    moveX /= len;
+    moveY /= len;
+  }
+  return {
+    moveX,
+    moveY,
+    aimAngle: num(r.aimAngle),
+    shooting: r.shooting === true,
+    sprinting: r.sprinting === true,
+    reloading: r.reloading === true,
+    switchToSlot: r.switchToSlot === 0 || r.switchToSlot === 1 ? r.switchToSlot : -1,
+    sequence: num(r.sequence),
+    predictedX: num(r.predictedX),
+    predictedY: num(r.predictedY),
+  };
+}
+
 export class Player extends Entity {
   weapons: Weapon[] = [];
   currentWeaponIndex: number = 0;
