@@ -1,5 +1,7 @@
-// Rooms (Colyseus Schema — shared for client/server)
+// Rooms (the match itself, run by the host player's browser)
 export * from './rooms/GameRoomState';
+export * from './rooms/GameSimulation';
+export * from './rooms/snapshot';
 
 // Utils
 export * from './utils/math';

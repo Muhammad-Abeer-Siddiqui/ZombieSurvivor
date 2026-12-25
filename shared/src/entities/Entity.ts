@@ -8,6 +8,8 @@ export abstract class Entity {
   maxHealth: number;
   alive: boolean = true;
   angle: number = 0;
+  /** ID in multiplayer snapshots; empty until the entity is first sent */
+  netId: string = '';
 
   // Hit flash
   hitFlashTimer: number = 0;

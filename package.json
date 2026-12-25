@@ -2,12 +2,10 @@
   "name": "zombie-survivor",
   "private": true,
   "version": "1.0.0",
-  "workspaces": ["shared", "client", "server"],
+  "workspaces": ["shared", "client"],
   "scripts": {
     "dev": "npm run dev --workspace=client",
-    "dev:server": "npm run dev --workspace=server",
-    "build": "npm run build --workspace=shared && npm run build --workspace=client",
-    "build:server": "npm run build --workspace=shared && npm run build --workspace=server"
+    "build": "npm run build --workspace=shared && npm run build --workspace=client"
   },
   "devDependencies": {
     "typescript": "^5.5.0",

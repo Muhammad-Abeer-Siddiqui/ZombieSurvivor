@@ -1,79 +1,98 @@
-import { Schema, MapSchema, type } from '@colyseus/schema';
+/**
+ * Everything a match looks like to a player. The host's GameSimulation writes
+ * it; the other players rebuild it from snapshots (see snapshot.ts). It also
+ * holds what another player needs to take the match over if the host leaves.
+ */
+export type RoomStatus = 'waiting' | 'playing' | 'gameover';
 
-export class PlayerSchema extends Schema {
-  @type('number') x: number = 0;
-  @type('number') y: number = 0;
-  @type('number') angle: number = 0;
-  @type('number') health: number = 100;
-  @type('number') maxHealth: number = 100;
-  @type('number') shield: number = 0;
-  @type('number') maxShield: number = 0;
-  @type('number') money: number = 0;
-  @type('number') kills: number = 0;
-  @type('number') wave: number = 1;
-  @type('string') name: string = 'Player';
-  @type('string') color: string = '#e53935';
-  @type('boolean') alive: boolean = true;
-  @type('number') sprintTimer: number = 1.5;
-  @type('number') scale: number = 1;
-  @type('boolean') weaponReloading: boolean = false;
-  @type('number') weaponReloadTimer: number = 0;
-  @type('number') weaponReloadDuration: number = 0;
-  @type('string') weaponName: string = 'Pistol';
-  @type('number') weaponAmmo: number = 0;
-  @type('number') weaponMaxAmmo: number = 0;
-  @type('number') weaponCount: number = 1;
-  @type('number') weaponIndex: number = 0;
+export class PlayerSchema {
+  /** Join order. The lowest one still present becomes host if the host leaves. */
+  order = 0;
+  x = 0;
+  y = 0;
+  angle = 0;
+  health = 100;
+  maxHealth = 100;
+  shield = 0;
+  maxShield = 0;
+  money = 0;
+  moneyEarned = 0;
+  kills = 0;
+  wave = 1;
+  name = 'Player';
+  color = '#e53935';
+  alive = true;
+  sprintTimer = 1.5;
+  scale = 1;
+  weaponReloading = false;
+  weaponReloadTimer = 0;
+  weaponReloadDuration = 0;
+  weaponName = 'Pistol';
+  weaponAmmo = 0;
+  weaponMaxAmmo = 0;
+  weaponIndex = 0;
   /** Owned weapon IDs in slot order, comma separated (e.g. "pistol,smg") */
-  @type('string') weaponIds: string = 'pistol';
-  /** Walk speed including upgrades, so client prediction matches the server */
-  @type('number') speed: number = 200;
+  weaponIds = 'pistol';
+  /** Walk speed including upgrades, so prediction matches the host */
+  speed = 200;
+  damageBonus = 0;
+  healthRegen = 0;
 }
 
-export class ZombieSchema extends Schema {
-  @type('number') x: number = 0;
-  @type('number') y: number = 0;
-  @type('number') angle: number = 0;
-  @type('number') health: number = 50;
-  @type('number') maxHealth: number = 50;
-  @type('number') speed: number = 80;
-  @type('number') size: number = 16;
-  @type('number') damage: number = 10;
-  @type('string') color: string = '#66bb6a';
-  @type('boolean') alive: boolean = true;
-  @type('number') hitFlashTimer: number = 0;
-  @type('number') spawnTimer: number = 0.5;
-  @type('number') spawnDuration: number = 0.5;
+export class ZombieSchema {
+  type = 'basic';
+  x = 0;
+  y = 0;
+  angle = 0;
+  health = 50;
+  maxHealth = 50;
+  size = 16;
+  color = '#66bb6a';
+  hitFlashTimer = 0;
+  spawnTimer = 0;
+  spawnDuration = 0.3;
 }
 
-export class CoinSchema extends Schema {
-  @type('number') x: number = 0;
-  @type('number') y: number = 0;
-  @type('number') value: number = 10;
-  @type('boolean') alive: boolean = true;
+export class CoinSchema {
+  x = 0;
+  y = 0;
+  value = 10;
+  lifetime = 15;
 }
 
-export class ProjectileSchema extends Schema {
-  @type('number') x: number = 0;
-  @type('number') y: number = 0;
-  @type('number') velX: number = 0;
-  @type('number') velY: number = 0;
-  @type('number') damage: number = 20;
-  @type('string') ownerId: string = '';
-  @type('string') color: string = '#ffd54f';
-  @type('number') size: number = 4;
+export class ProjectileSchema {
+  x = 0;
+  y = 0;
+  velX = 0;
+  velY = 0;
+  ownerId = '';
+  color = '#ffd54f';
+  size = 4;
 }
 
-export class GameRoomState extends Schema {
-  @type({ map: PlayerSchema }) players = new MapSchema<PlayerSchema>();
-  @type({ map: ZombieSchema }) zombies = new MapSchema<ZombieSchema>();
-  @type({ map: CoinSchema }) coins = new MapSchema<CoinSchema>();
-  @type({ map: ProjectileSchema }) projectiles = new MapSchema<ProjectileSchema>();
-  @type('number') wave: number = 1;
-  @type('number') waveTimer: number = 10;
-  @type('number') mapWidth: number = 50;
-  @type('number') mapHeight: number = 50;
-  @type('string') status: string = 'waiting';
-  @type('number') mapIndex: number = 0;
-  @type('number') mapSeed: number = 0; // seeded RNG seed for deterministic map tiles
+/** Spawner progress, carried along so a new host continues the same wave */
+export interface SpawnProgress {
+  total: number;
+  spawned: number;
+  active: boolean;
+  cooldown: boolean;
+  cooldownTimer: number;
+}
+
+export class GameRoomState {
+  players = new Map<string, PlayerSchema>();
+  zombies = new Map<string, ZombieSchema>();
+  coins = new Map<string, CoinSchema>();
+  projectiles = new Map<string, ProjectileSchema>();
+  wave = 0;
+  waveTimer = 0;
+  mapWidth = 50;
+  mapHeight = 50;
+  status: RoomStatus = 'waiting';
+  mapIndex = 0;
+  /** Seed every player generates the same map tiles from */
+  mapSeed = 0;
+  /** Next entity ID, so IDs stay unique across a change of host */
+  nextId = 0;
+  spawn: SpawnProgress = { total: 0, spawned: 0, active: false, cooldown: true, cooldownTimer: 3 };
 }

@@ -1,5 +1,19 @@
 # Multiplayer Co-op Plan
 
+> **Replaced.** There is no game server any more. Players' browsers connect directly to each other
+> (trystero, WebRTC) and one of them, the host, runs the match. If the host leaves, the next player takes over.
+>
+> | File | Role |
+> |------|------|
+> | `shared/src/rooms/GameSimulation.ts` | The match: zombies, waves, damage, money. Runs in the host's browser |
+> | `shared/src/rooms/snapshot.ts` | Packs the whole match into one message, sent 15 times a second |
+> | `client/src/networking/NetworkManager.ts` | Rooms, joining, sending, replacing the host |
+> | `client/src/networking/connection.ts` | Connection fix, quick channel, relay lookup, hidden-window timer |
+> | `client/src/networking/config.ts` | Meeting-point relays, timeouts, version number |
+> | `api/relay.mjs` | Vercel function giving the TURN relay (`RELAY_ADDRESS`, `RELAY_USERNAME`, `RELAY_PASSWORD`) |
+>
+> The rest of this file describes the old Colyseus design and is kept for history.
+
 > **Status:** Phase 3 complete (core networking + rendering). Ready for Phase 4.
 > **Approach:** Dedicated server with Colyseus (free, MIT-licensed)
 > **Players:** 3-4 player co-op

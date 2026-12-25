@@ -30,7 +30,7 @@ export interface ZombieView {
 
 /**
  * Renderers for server-state entities (used in multiplayer mode).
- * These draw from Colyseus Schema state objects, or from interpolated view
+ * These draw from room state objects, or from interpolated view
  * objects that override position/angle for smooth remote movement.
  */
 export class MultiplayerRenderer {

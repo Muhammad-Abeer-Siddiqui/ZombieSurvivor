@@ -11,19 +11,5 @@ export default defineConfig({
       '@zombie-survivor/shared': path.resolve(__dirname, '../shared/src'),
     },
   },
-  server: {
-    proxy: {
-      // Colyseus matchmaking HTTP + WebSocket
-      '/matchmake': {
-        target: 'http://localhost:2567',
-        ws: true,
-      },
-      // Colyseus room connections (WebSocket upgrade)
-      '/game': {
-        target: 'http://localhost:2567',
-        ws: true,
-      },
-    },
-  },
   root: '.',
 });

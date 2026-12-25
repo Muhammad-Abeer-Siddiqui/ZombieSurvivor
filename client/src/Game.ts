@@ -252,7 +252,7 @@ export class Game {
           this.mpMenuMode = 'create';
           this.state = GameState.MultiplayerMenu;
         }
-        this.connectionMessage = 'Failed: lost connection to the game server';
+        this.connectionMessage = 'Failed: lost connection to the room';
       }
     };
 
@@ -740,7 +740,7 @@ export class Game {
       return;
     }
     this.mpConnecting = true;
-    this.connectionMessage = 'Connecting...';
+    this.connectionMessage = '';
 
     if (this.mpMenuMode === 'create') {
       this.networkManager.createRoom({
@@ -785,6 +785,7 @@ export class Game {
     if (this.input.isPressed('Escape') && !this.input.textMode) {
       this.audio.play('uiClose');
       this.input.stopTextCapture();
+      if (this.mpConnecting) this.leaveMultiplayer(); // stop looking for the room
       this.state = GameState.Menu;
       return;
     }
@@ -981,8 +982,13 @@ export class Game {
       ctx.fillStyle = '#888';
       ctx.font = '16px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('Connecting...', cx, btnY + 80);
+      ctx.fillText(this.mpMenuMode === 'join' ? 'Looking for the room...' : 'Opening the room...', cx, btnY + 80);
     }
+
+    ctx.fillStyle = '#666';
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('Players connect directly, so they can see each other\'s IP address.', cx, CANVAS_HEIGHT - 90);
 
     ctx.fillStyle = '#555';
     ctx.font = '12px monospace';
@@ -1028,17 +1034,15 @@ export class Game {
         const my = this.input.mousePos.y;
         if (mx >= cx - 130 && mx <= cx + 130 && my >= btnY && my <= btnY + 50) {
           this.audio.play('uiClick');
-          this.networkManager.sendReady();
-          this.networkManager.getRoom()?.send('startGame', {});
+          this.networkManager.startGame();
           this.connectionMessage = 'Starting game...';
         }
       }
 
       // ENTER also triggers start
-      if (this.input.isPressed('Enter') && this.mpState.status !== 'playing') {
+      if (this.input.isPressed('Enter')) {
         this.audio.play('uiClick');
-        this.networkManager.sendReady();
-        this.networkManager.getRoom()?.send('startGame', {});
+        this.networkManager.startGame();
         this.connectionMessage = 'Starting game...';
       }
     }
@@ -1164,6 +1168,7 @@ export class Game {
 
     // Advance the interpolation clock and record this frame's server snapshots
     this.mpTime += dt;
+    this.networkManager.advance(dt);
     this.recordInterpolationSnapshots();
 
     // Zoom via scroll
@@ -1450,7 +1455,7 @@ export class Game {
         this.shop.buildItems();
         this.audio.play('uiOpen');
         this.shop.onPurchaseItem = (itemId: string) => {
-          this.networkManager.getRoom()?.send('shopPurchase', itemId);
+          this.networkManager.purchase(itemId);
         };
       }
     } else if (this.shop.active) {
